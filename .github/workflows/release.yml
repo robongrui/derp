@@ -2,17 +2,25 @@ name: Release
 
 # Pushing a tag such as v0.1.0 builds playable downloads for macOS, Windows and
 # Linux and publishes them as a GitHub pre-release. Running the workflow by hand
-# builds the same downloads as workflow artifacts without publishing anything.
+# builds the same downloads as workflow artifacts without publishing anything,
+# unless it is given an existing tag: then it builds and publishes that one (for
+# a release whose own run failed through no fault of the code).
 
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'An existing tag to build and publish (empty: build only)'
+        required: false
+        default: ''
 
 permissions:
   contents: write
 
 env:
+  RELEASE_TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
   FREEDOOM_URL: https://github.com/freedoom/freedoom/releases/download/v0.13.0/freedoom-0.13.0.zip
   FREEDOOM_SHA256: 3f9b264f3e3ce503b4fb7f6bdcb1f419d93c7b546f4df3e874dd878db9688f59
 
@@ -39,10 +47,12 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Set version
         run: |
-          if [ "$GITHUB_REF_TYPE" = tag ]; then version=${GITHUB_REF_NAME#v}; else version=0.0.0; fi
+          if [ -n "$RELEASE_TAG" ]; then version=${RELEASE_TAG#v}; else version=0.0.0; fi
           echo "DOOM_RELEASE_VERSION=$version" >> "$GITHUB_ENV"
 
       - name: Download Freedoom
@@ -50,7 +60,8 @@ jobs:
           curl -fsSL -o freedoom.zip "$FREEDOOM_URL"
           if command -v sha256sum >/dev/null; then sum=$(sha256sum freedoom.zip); else sum=$(shasum -a 256 freedoom.zip); fi
           [ "${sum%% *}" = "$FREEDOOM_SHA256" ] || { echo "Freedoom checksum mismatch" >&2; exit 1; }
-          unzip -q freedoom.zip
+          # The Windows runner has no unzip any more (December 2026), but 7-Zip.
+          if command -v unzip >/dev/null; then unzip -q freedoom.zip; else 7z x -y freedoom.zip >/dev/null; fi
           mv freedoom-0.13.0 freedoom
           data="$PWD/freedoom/freedoom1.wad"
           if command -v cygpath >/dev/null; then data=$(cygpath -m "$data"); fi
@@ -151,12 +162,13 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: github.ref_type == 'tag'
+    if: github.ref_type == 'tag' || inputs.tag != ''
     needs: package
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
         with:
+          ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 0 # The previous tag and the commits since it.
       - uses: actions/download-artifact@v4
         with:
@@ -166,14 +178,14 @@ jobs:
       # the commit subjects since the previous tag; then the download notes.
       - name: Write release notes
         run: |
-          previous=$(git describe --tags --abbrev=0 --match 'v*' "$GITHUB_REF_NAME^" 2>/dev/null || true)
+          previous=$(git describe --tags --abbrev=0 --match 'v*' "$RELEASE_TAG^" 2>/dev/null || true)
           {
-            echo "## What's new in $GITHUB_REF_NAME"
+            echo "## What's new in $RELEASE_TAG"
             echo
-            if [ -f ".github/changes/$GITHUB_REF_NAME.md" ]; then
-              cat ".github/changes/$GITHUB_REF_NAME.md"
+            if [ -f ".github/changes/$RELEASE_TAG.md" ]; then
+              cat ".github/changes/$RELEASE_TAG.md"
             elif [ -n "$previous" ]; then
-              git log --no-merges --reverse --format='- %s' "$previous..$GITHUB_REF_NAME"
+              git log --no-merges --reverse --format='- %s' "$previous..$RELEASE_TAG"
             fi
             echo
             cat .github/release-notes.md
@@ -182,5 +194,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: >
-          gh release create "$GITHUB_REF_NAME" dist/* --prerelease
-          --title "DERP $GITHUB_REF_NAME" --notes-file release-notes.md
+          gh release create "$RELEASE_TAG" dist/* --prerelease
+          --title "DERP $RELEASE_TAG" --notes-file release-notes.md
