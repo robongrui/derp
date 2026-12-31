@@ -49,8 +49,9 @@ have, from a lamp's buzz to a window breaking, is synthesized by code when the
 game starts, and where it plays is read from the map. The exceptions are
 listed where they come up: one spoken word, the voices and cries of DERP
 mode's monsters (generated with ElevenLabs), the kick's leg and the kneeling
-soldiers' frames (generated with ChatGPT), the bundled SoundFont, and recorded soundtracks you supply
-yourself.
+soldiers' frames (generated with ChatGPT), the shapes the weapons are lit by
+(modelled after the weapon frames), the bundled SoundFont, and recorded
+soundtracks you supply yourself.
 
 Most effects are fake-modern: cheap tricks of the kind I liked in late-90s
 games, chosen over the techniques a modern engine would use. Effects stay or
@@ -72,14 +73,16 @@ settings panel, **F4**.
   Native resolution, any aspect ratio, mouse look and free aim, movement
   interpolated between game tics, optional MSAA and HDR output.
 - **Classic renderer:** the original 320×200 software view is one setting away.
-- **No asset pack:** the WAD's own textures, flats, sprites and palettes are
-  the source material.
+- **No new artwork needed:** the WAD's own textures, flats, sprites and
+  palettes are the source material. The small weapon pack beside the game only
+  tells the light how the weapons are shaped.
 - **Compatibility:** vanilla and limit-removing maps with DEHACKED patches.
-  SIGIL plays as episode 5 of The Ultimate DOOM.
+  SIGIL plays as episode 5 of The Ultimate DOOM. Back to Saturn X gets its
+  lamps, waterfalls and skies recognised.
 - **Three ways to play:** Normal is DOOM's own game with DERP's look. DERP
   mode, the default, is where the experiments live: monsters that take cover
   and talk, a player who can crouch, slide and kick, slow motion that costs
-  something, and DOOM's first episode at night in the rain. Phobos plays the
+  something, and DOOM's first episode on a wet morning that clears up. Phobos plays the
   first episode on a moon 22 km across, in vacuum.
 - **Light:** the level is lit as one model by its own lamps, screens, windows
   and the light bouncing off them, baked when the level loads and re-baked
@@ -89,13 +92,16 @@ settings panel, **F4**.
   a firestorm, at any hour, temperature and wind. The map's rooms are worked
   out at load, the wind blows through them, and blasts, footsteps and doors
   disturb what falls and lies.
+- **Water that flows:** a level's liquids run as connected bodies, pour over
+  steps, foam where they land and mirror the room where they lie calm.
 - **Window glass** that reflects and shatters, **lights that can be shot
   out**, **lamps that blink** with DOOM's flickering sectors.
 - **Combat:** wound holes that follow the animation, blood that runs down
   steps, ragdolls drawn back into sprites, gore, muzzle flashes and
   explosions in four styles.
 - **Skies with depth:** painted mountains stand at their own distances, cloud
-  skies get volumetric clouds, Doom II's city becomes buildings.
+  skies get volumetric clouds, Doom II's city becomes buildings, and Back to
+  Saturn X's painted planet becomes a real one.
 - **Sound:** room acoustics measured from the map, sound that finds its way
   round corners and through doors, headphone output through a measured head,
   and synthesized footsteps, sparks, breaking glass and ambience.
@@ -127,7 +133,9 @@ installed through Steam or GOG. Drop files on its window and each goes where
 it belongs: game WADs to the games list, custom WADs and `.deh`/`.bex` patches
 to the load list, soundtrack packs to the music, `.sf2` files to the
 SoundFont. Its **Settings** page has the same options as F4. It works with a
-gamepad.
+gamepad. Before it plays a conversion that puts its own pictures under DOOM's
+texture names, such as Batman Doom, it warns that it may look weird: DERP reads
+lights and materials from those names.
 
 [PLAY.md](PLAY.md) has the controls and more on the launcher and options.
 
@@ -191,9 +199,9 @@ headshot kills quietly and the victim doesn't cry out.
 **Guns with jobs.** Bullets have their own speed, spread and falloff per gun,
 and a round that kills carries on through the body.
 
-**Looks picked by hand.** DOOM's first episode lies at night in a downpour,
-with some windows broken before you arrive. See
-[Rain, night and wear](#rain-night-and-wear).
+**Looks picked by hand.** DOOM's first episode starts on a rainy morning, with
+some windows broken before you arrive, and clears up by the afternoon. See
+[Rain and wear](#rain-and-wear).
 
 **Rooms that ring as built.** Room tails are traced from the map's real walls
 at level start, and far rooms are heard ringing through their doorways. See
@@ -240,7 +248,20 @@ chandeliers and serpent statues light their rooms, stained glass glints and
 throws its colours onto the floor, water is clear and mirror-like, the Ice
 Grotto's floor gets glassy streaks, and gloss comes from each texture's
 material. Episodes 4 and 5 get skies of their own: hanging tendrils that move
-one by one, and dead trees in fog. Where Heretic already has a sound of its
+one by one, and dead trees in fog. Flowing water runs where the game's currents
+push, tile mosaics are glazed, and the weapons are lit by their own shapes and
+materials, as DOOM's are.
+
+The third episode, The Dome of D'Sparil, lies on the sea floor under a glass
+dome. The dome's ribs arch overhead with the sea's surface far above them,
+shafts of light come down through the water and throw caustics on the ground,
+and now and then a drop falls off the glass. There is no hour and no weather
+down there.
+
+Heretic's monsters die on Raven's own frames. Most of them burst where they
+stand, and a ragdoll would hide that art, so **Deaths** stops at Varied.
+
+Where Heretic already has a sound of its
 own, such as its wind and waterfalls, the game's sound is used and DERP's is
 left off.
 
@@ -322,6 +343,12 @@ its room stays a dim fixture: the strength rises with the square of the level,
 from nothing at 96 to full at 208. Floor paint the mapper lit like a fixture,
 such as `FLOOR1_6`, glows too.
 
+Back to Saturn X names its lamps its own way, and they are on the list too. For
+other level sets, **Find lights in new artwork** (off by default) lights
+textures they bring along that look like fixtures: bright tubes, bulbs and
+signs in a dark frame. It finds only some of them and never touches DOOM's own
+textures.
+
 Windows and other openings to the sky let the outdoor light in. A barrel's
 slime glows on top.
 
@@ -332,7 +359,8 @@ slime glows on top.
 
 See
 [`platform/scene3d/bake_lights.cpp`](platform/scene3d/bake_lights.cpp),
-[`platform/emissive.h`](platform/emissive.h) and
+[`platform/emissive.h`](platform/emissive.h),
+[`platform/scene3d/glow_finder.cpp`](platform/scene3d/glow_finder.cpp) and
 [`platform/surface_lighting.h`](platform/surface_lighting.h).
 
 ### The whole level is lit as one model
@@ -344,16 +372,27 @@ screens, windows, the sky and what bounces off them, each reaching as far as
 real light does. DOOM's sector light levels no longer light the rooms. Light
 spills from a bright room into the dark one next door, daylight reaches into
 rooms through their openings, and a room whose lamps are shot out goes black.
-It is still being built and is finished only for indoor areas so far.
 
 Two sliders tune it. **Surfaces return light** sets how much light a surface
 bounces on. DOOM's textures are painted dark, as if already in dim light, so
 taken as drawn a floor returns about a quarter and bounce dies at once; the
-default counts them twice as light. **Fill light** lets a room its own lights
-don't reach keep some of the light level its mapper gave it. It is off by
-default. **Light by logic** is a test that ignores the mapper's light levels
+default counts them three times as light, and None turns the bounce off.
+**Fill light** lets a room its own lights don't reach keep some of the light
+level its mapper gave it. It is off by default. **Light by logic** is a test that ignores the mapper's light levels
 entirely: every lamp shines in full by its artwork and daylight follows the
 hour.
+
+Three switches, all off by default, are for those who want to see more:
+
+- **Dark rooms stay readable** shows light the way a screen shows real light,
+  so a dim room and the bright yard beside it can both be seen.
+- **Sunlit floors light rooms** lets a patch of sun light the room round it as
+  strongly as the sky does, tinted by the floor it falls on.
+- **Lamps reach far** keeps a lamp's light up for most of its way, so it lights
+  the rooms beside its own.
+
+Outdoors the sky does most of the work; see
+[Sun and sky light follow one rule](#sun-and-sky-light-follow-one-rule).
 
 **Classic** is DOOM's own light level per sector with the baked lamps,
 windows and bounce on top. It has its own options for spilling light through
@@ -411,7 +450,10 @@ room it goes off in, including the far side of a pillar but not the room next
 door (**Flashes light the room**).
 
 **Eye adaptation** meters the picture: a dim room opens up and its windows
-burn out, and daylight reins it in.
+burn out, and daylight reins it in. It goes by the world more than by the sky,
+so looking up doesn't darken the yard, and glare rolls off instead of turning a
+sunlit doorway into a white rectangle. **Eye opens up to** (1.7x, 4x or 8x)
+sets how far it may open in the dark.
 
 **Hero light** (Off, Faint or Strong; off by default in DOOM) lifts what is
 close to you and nearly black by a few steps, so you can make out walls and
@@ -501,19 +543,40 @@ See [`platform/scene3d/relaid_walls.cpp`](platform/scene3d/relaid_walls.cpp),
 
 The weapon is still the original 2D sprite. Before drawing it, the renderer
 takes out part of the broad light and painted sheen in the artwork and keeps
-the outlines, detail and palette ramps. It builds rounded normals from the
-silhouette and painted shading, and a gloss map from highlights and metal-like
-colours.
+the outlines, detail and palette ramps. Then it needs to know how the weapon is
+shaped:
+
+- **Weapon art: Model pack**, the default, takes the shape from a 3D model made
+  after each of DOOM's and Heretic's weapon frames. The pack
+  ([`platform/weapon-pack`](platform/weapon-pack)) holds only which way each
+  texel faces, how polished it is and what it is made of. The picture stays the
+  WAD's, except that DOOM's green paint goes grey on metal and brown on skin and
+  wood. A frame counts only for the exact artwork it was made after, so a mod's
+  weapons are left alone.
+- **Original**, and any weapon the pack doesn't know, gets rounded normals from
+  the silhouette and painted shading, and a gloss map from highlights and
+  metal-like colours.
 
 The shader then lights the sprite from lamps, muzzle flashes and the room
 around the player. Six directional probes stand in for the surroundings, so
 bright walls and windows show up on glossy metal. DERP mode's kicking leg is
-lit the same way, with a glossy boot. With partial invisibility your hands
+lit the same way, with a glossy boot.
+
+**Weapon materials** relights each part as what it is: skin warms at its edges,
+wood stays matte, metal takes sharp highlights, and what is painted as glowing
+glows. With **Weapon glow light** those glowing parts, such as the BFG's lights
+or the lightning between Heretic's gauntlets, light the hand and the room.
+**Weapon underglow** lights the gun from below over nukage, slime and lava, on
+the side the pool lies.
+
+With partial invisibility your hands
 turn to a spectre's fuzz.
 
 See
-[`platform/weapon_lighting.h`](platform/weapon_lighting.h) and
-[`platform/scene3d/weapon.cpp`](platform/scene3d/weapon.cpp).
+[`platform/weapon_lighting.h`](platform/weapon_lighting.h),
+[`platform/scene3d/weapon_pack.cpp`](platform/scene3d/weapon_pack.cpp),
+[`platform/scene3d/weapon_materials.cpp`](platform/scene3d/weapon_materials.cpp)
+and [`platform/scene3d/weapon.cpp`](platform/scene3d/weapon.cpp).
 
 ### Monsters are lit as rounded bodies
 
@@ -743,7 +806,8 @@ When water is visible near the player, the nearest water level becomes a
 mirror plane and the world is drawn again from a camera flipped across it.
 The water shader distorts the image with simple waves and with the brightness
 changes in the animated flat, so DOOM's own texels break up the reflection.
-Nukage, slime, blood and lava don't reflect.
+Nukage, slime, blood and lava don't reflect. Where water flows the mirror gives
+way to a sheen on the crests, and calm banks go on reflecting.
 
 The default **Retro reflections** draw the mirror at one-eighth resolution with
 hard pixels and palette colours, in PS1 style. Off, it draws at half
@@ -755,23 +819,47 @@ See
 [`platform/gpu3d/frame.cpp`](platform/gpu3d/frame.cpp) and
 [`platform/shaders/world.frag`](platform/shaders/world.frag).
 
+### Water flows
+
+DOOM's rivers are steps of still flats with an animated wall between them. When
+a level loads, its liquid floors are joined into connected bodies: what spills
+over a step, falls from a wall or drains onto dry ground sets the rest moving.
+A steady current is worked out once for each step of water. It bends round
+corners, speeds up into the falls and lies calm along the banks. Water nothing
+flows into or out of stays still.
+
+Falls slide down their walls. Where they land, foam boils in whole texels and
+drifts off downstream, drops fly off the curtain, and tall falls of water raise
+a cloud of spray. The more water a fall brings, the harder it churns.
+
+**F4 → Graphics → Liquids → Flowing water** is Smooth by default; Per sector
+slides each stretch one way, and Off leaves only the game's own currents.
+**Waterfall lips**, off by default, rounds the edge the water pours over. All
+of it is drawn only: water pushes you where the game says and nowhere else.
+
+See [`platform/scene3d/water_flow.cpp`](platform/scene3d/water_flow.cpp),
+[`platform/scene3d/waterfall_foam.cpp`](platform/scene3d/waterfall_foam.cpp),
+[`platform/scene3d/water_mist.cpp`](platform/scene3d/water_mist.cpp) and
+[`platform/shaders/world/flow.glsl`](platform/shaders/world/flow.glsl).
+
 ### Liquids affect what's around them
 
 Liquids throw moving caustics onto nearby walls, ceilings and the monsters and
-things near them. By default the pattern is the light the flat's waves would
-gather, worked out at level load: soft near the water, sharp lines about 40
-units up, broader above, swaying more the higher up the wall. The flashlight's
-caustics depend on how flat the beam strikes the water. Each of these has its
-own switch under **F4 → Graphics → Liquids → Caustics**.
+things near them, but only where the water can be seen from: the back of a
+pillar gets none. The pattern drifts with the current and is faster and sharper
+where the water is stirred, most of all where a fall lands. The flashlight's
+caustics depend on how flat the beam strikes the water. Caustics on monsters,
+caustics from shots and the flashlight's angle have their own switches under
+**F4 → Graphics → Liquids → Caustics**.
 
 Banks just above water, nukage, slime and blood turn damp up to a ragged line.
 Walls running straight into nukage, slime or lava take the glowing strip the
 game paints at the foot of its own edge textures, such as DOOM's `NUKE24`
 steps, so every wall meeting the liquid gets it. Along the shore, thin ripple
 lines run out from the walls: quick and fine on water, slow and broad on
-nukage and slime, glowing on lava, a still dark line on blood. **Shore
-ripples** can be drawn as blocks of DOOM pixels or lit in the liquid's own
-texels, which costs nothing.
+nukage and slime, glowing on lava, a still dark line on blood. In a current
+they drift downstream. **Shore ripples** can be drawn as blocks of DOOM pixels
+or lit in the liquid's own texels, which costs nothing.
 
 Big pools read as one body of liquid. Far away and at grazing angles the
 flat's detail fades toward the animation's average colour, and the surface
@@ -813,6 +901,18 @@ lanes of light across the cloud deck.
 In light rain with the sun out you get a sunshower: the cloud breaks, the
 drops catch the light and a rainbow stands opposite the sun.
 
+Back to Saturn X's skies are open space, so they are drawn whole around you in
+the painting's own colours. In its first episode **Planets** turns the painted
+planet into a lit sphere with its rings and moon. Its sun moves on a little
+every map, from full light to a total eclipse on the last ones, and lights the
+level from where it stands. The second episode gets its black ridge, the flare
+crosses and a red planet that rises over the maps. The lighthouse on its first
+map shines real beams over the sea, along the water the mapper painted bright.
+
+A sky named in UMAPINFO, ZMAPINFO, MAPINFO or EMAPINFO is used, which is how
+level sets bring taller ones. Nothing else in those lumps is read. Wide and tall
+paintings keep their proportions.
+
 **Sky** can be *Real time* or *Cached*. Cached paints the costly part of the
 sky into a small panorama a little at a time and looks it up, which is much
 cheaper; clouds then step along a few times a second. *Cached, chunky* paints
@@ -821,13 +921,21 @@ where the baked sunlight comes from.
 
 See [`platform/scene3d/sky_layers.cpp`](platform/scene3d/sky_layers.cpp),
 [`platform/scene3d/sky_city.cpp`](platform/scene3d/sky_city.cpp),
-[`platform/scene3d/sky_clouds_bake.cpp`](platform/scene3d/sky_clouds_bake.cpp)
+[`platform/scene3d/sky_clouds_bake.cpp`](platform/scene3d/sky_clouds_bake.cpp),
+[`platform/scene3d/sky_planet.cpp`](platform/scene3d/sky_planet.cpp),
+[`platform/scene3d/sky_space.cpp`](platform/scene3d/sky_space.cpp)
 and [`platform/gpu3d/sky_cache.cpp`](platform/gpu3d/sky_cache.cpp).
 
 ### Fog, mist and sunbeams are simple fakes
 
-Distance fog is an exponential formula with no raymarching. Pits, liquids and
-damaging floors carry low layers of mist. Sunlit openings cast simple light
+The haze in the air is an exponential formula with no raymarching. In the rooms
+it fades things toward a pale grey in the light they stand in, so a bright hall
+goes pale and a dark corridor black. Out under the sky it is half as thick and
+takes the colour of the horizon. **F4 → Graphics → Sky and air → Air** sets how
+thick it lies, from Clear to Thick, or leaves it to the map.
+
+Liquids and damaging floors carry a low mist, with its own switch (**Mist over
+liquids**). Sunlit openings cast simple light
 shafts back toward the sun, with dust motes showing only where the sun or
 flashlight catches them. Hot floors and flames make a sideways shimmer that
 steps with the game tics (**Heat haze**, off by default). Flames shed a few
@@ -852,7 +960,17 @@ traced when the level loads. There are no separate indoor and outdoor rules,
 so nothing steps where a roof ends. Porches, doorless recesses and the space
 under an overhang count as one open ground with the yard they open onto.
 
-See [`platform/scene3d/bake_sun.cpp`](platform/scene3d/bake_sun.cpp) and
+That gives the outdoors shape even without a sun. Open ground is brightest, a
+wall sees only its own half of the sky, and the foot of a wall, a corner or the
+space under an eave gets darker by as much sky as it loses. Under cloud, in rain
+and at night the sky is three times as bright overhead as at the horizon, as a
+real overcast sky is, so floors and ledges stand out against the walls. With the
+sun up it lights evenly from all round and the sun does the modelling. The light
+maps hold far more than a screen can show, so bright ground keeps its
+differences and Eye adaptation decides how much of them you see.
+
+See [`platform/scene3d/bake_sun.cpp`](platform/scene3d/bake_sun.cpp),
+[`platform/scene3d/bounce_dome.cpp`](platform/scene3d/bounce_dome.cpp) and
 [`platform/scene3d/open_air.cpp`](platform/scene3d/open_air.cpp).
 
 ### The climate is picked, the weather worked out
@@ -877,6 +995,13 @@ no 50 °C at night) and works down its order: a choice that clashes with one
 above it moves to the nearest value that fits. Where the map's own weather
 clashes with a choice, the map gives way.
 
+**Keep this weather** (`;`, F4 Bindings) keeps what F4 shows on the map you
+stand on as that map's own: the choices go into `derpinfo.txt` in DERP's save
+folder, and F4's rows go back to Map's own, so every other map is its own
+again. Under Random it keeps this map's roll. **Map's weather back** (`'`) takes
+the map's kept weather out again. The file is plain DERPINFO
+([DERPINFO.md](DERPINFO.md)): you can edit it by hand too.
+
 What each weather does:
 
 - **Rain** falls as streaks of whole DOOM pixels at the game's tic rate,
@@ -886,7 +1011,8 @@ What each weather does:
   shaped on real visibility data. Out in the snow, echoes fade and dull.
 - **Sand** blows along the ground with a dust haze and creeps in ripples.
 - **Ash** falls dark grey with a few glowing embers.
-- **Fog** lies smooth in the low ground. **Dry ice** lies banded and heavy,
+- **Fog** is thick in the open air, down to a few hundred units of sight at its
+  worst, and less than half as thick in the rooms. **Dry ice** lies banded and heavy,
   pours off ledges and fills pits while walkways stay clear.
 - **Nukage rain** hurts what stands under it, so like Phobos it is off in demos
   and netgames.
@@ -914,11 +1040,11 @@ See [`platform/climate_rules.h`](platform/climate_rules.h),
 [`platform/scene3d/whiteout.cpp`](platform/scene3d/whiteout.cpp) and
 [`platform/scene3d/weather_lamps.cpp`](platform/scene3d/weather_lamps.cpp).
 
-### Rain, night and wear
+### Rain and wear
 
 In DERP mode the game's own maps get a look picked by hand. DOOM's first
-episode lies at night in a steady downpour: the sun is hidden and the lit
-rooms shine out into the dark. Only maps the IWAD itself holds get this;
+episode runs through a day: rain in the morning on E1M1 and E1M2, still raining
+at noon on E1M3 and E1M4, and a dry, sunny afternoon on E1M5 and E1M6. Only maps the IWAD itself holds get this;
 Freedoom and PWADs keep the derived look. The picks are kept in
 [`platform/games/doom/authored/`](platform/games/doom/authored/), in
 DERPINFO's words.
@@ -956,11 +1082,11 @@ Gusts roll across open ground and shove every flake, drop and grain. Indoors
 a draft stirs what rides it, tight at the opening and swirling where it turns.
 
 A rocket, barrel or BFG ball shoves what flies, blows the drifts on the floor
-into a ragged rim, punches a hole in the fog that fills back in from its edge,
+into a ragged rim, punches a hole in dry ice that fills back in from its edge,
 and throws up a puff of whatever lay there. Projectiles leave wakes, bodies
 land in puffs, footsteps leave prints, bullets kick the floor and slamming
 doors breathe out. Torches and anything burning are hot spots: snow melts and
-fog boils away above them. Outdoors, craters and prints fill back in as more
+dry ice boils away above them. Outdoors, craters and prints fill back in as more
 falls or the wind blows.
 
 A hit takes a few frames, recovery takes seconds, and anything settled sleeps,
@@ -1071,6 +1197,8 @@ sync.
   explosions send bodies flying off walls and columns, gibs included. Big
   blasts cost more CPU, and the Arch-vile raises the game's corpse where the
   monster died, which may be away from where its body landed.
+
+Heretic offers only the first two (see [Heretic](#heretic)).
 
 **Hit reactions** makes monsters lean with the push of every hit and spring
 back, and jolts dying ones with the killing blow. **Reaction strength** sets
@@ -1190,7 +1318,15 @@ exact standard size for recordings.
   **Pickup flash: By item**, the screen tint takes the colour of what you
   picked up: health green, armour blue, keys their own colour.
 - The automap marks the lines the 3D view has seen.
-- **Retro scanlines** draw dark lines between rows, like an old CRT.
+- **Scanlines** draw a CRT's beam across DOOM's rows: **VGA**, two faint
+  lines a row as a PC monitor showed it, or **TV**, one fat line a row with
+  dark gaps. Bright rows widen their lines and dark rows thin them, so the
+  picture keeps its light. The beam's shape is Timothy Lottes' crt-lottes
+  (public domain).
+- Some maps leave a gap in a wall untextured so that DOOM shows the next
+  sector's floor or ceiling in its place. The renderer finds those tricks when
+  the level loads and draws the plane they were meant to show, where a true 3D
+  view would look into the void.
 
 ## How the sound works
 

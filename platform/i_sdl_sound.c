@@ -17,6 +17,7 @@ extern double I_TimeScale;
 #include "audio/beyond.h"
 #include "audio/flyby.h"
 #include "audio/hidden.h"
+#include "audio/hidden_synth.h"
 #include "audio/impact_synth.h"
 #include "audio/made_bank.h"
 #include "audio/occlusion.h"
@@ -981,6 +982,19 @@ void I_MadeSoundLevel(int kind, float x, float y, float z, float scale)
     play_kind(kind, x, y, z, level * scale, breaking ? 2.0f : 1.0f, 0);
 }
 void I_MadeSound(int kind, float x, float y, float z) { I_MadeSoundLevel(kind, x, y, z, 1); }
+/* A drop landing in the open (Heretic's E3, condensation off the dome): the drip the walls'
+   hidden sounds have (audio/hidden_synth.h), with the ambience, never one of the last two. */
+void I_CondensationDrip(float x, float y, float z, float level)
+{
+    static int last[2] = { -1, -1 };
+    static unsigned turn = 0x51ed27u;
+    if (!ambience) return;
+    int variant;
+    do { turn = turn * 1103515245u + 12345u; variant = (int)((turn >> 16) % MADE_VARIANTS); }
+    while (variant == last[0] || variant == last[1]);
+    last[1] = last[0]; last[0] = variant;
+    play_at(MadeBank_Hidden(HIDDEN_DRIP, variant), x, y, z, level * ambience_amount, 0.6f);
+}
 void I_AmbienceSilence(float x, float y, float z, float radius) { Ambience_Silence(x, y, z, radius); }
 void I_AmbienceGlaze(int line, int whole) { Ambience_Glaze(line, whole); RoomRecords_Glass(line); RoomGrid_Glass(line); RoomTails_Glass(line, whole); }
 /* The tails' tracers too: they read the map, and the next level's

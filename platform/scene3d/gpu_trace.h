@@ -54,8 +54,12 @@ struct GpuGatherPass {
     int pass=0,passes=1;
     bool lights=false,skyDome=false,adapts=false,split=false,settles=false,wets=false,weather=false;
     bool trueLamps=false;   // the lamps' light as baked, without fillHeadroom (whole-level lighting)
+    bool dome=false;   // the new dome (BounceSolve::dome, bounce_dome.cpp)
+    int skyLast=0;     // and how its last pass takes the sky's share (SkyLast, bounce_inputs.h)
     float sunEnergy[3]={},lies[3]={},skyRadiance[3]={},skyGlow=0,day=1,skyGain=1,most=0,sunGain=1;
-    const std::vector<std::array<float,3>> *sideAlbedo=nullptr,*flatAlbedo=nullptr;
+    float overcast=0;   // how overcast the sky (bounceOvercast): the sky's rays weighted toward the zenith
+    // thingAlbedo: per decoration, as the solve has it (bakeMap.things' order).
+    const std::vector<std::array<float,3>> *sideAlbedo=nullptr,*flatAlbedo=nullptr,*thingAlbedo=nullptr;
     const std::vector<float> *level=nullptr;
     const std::vector<uint8_t> *ground=nullptr;   // a byte a cell, when weather
     const uint8_t *flatCells=nullptr,*wallCells=nullptr,*contact=nullptr;

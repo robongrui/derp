@@ -78,7 +78,7 @@ bool keepSurfaceLights(bool storeys) {
         const line_t &line=lines[i];
         if(line.sidenum[side]<0) {put(~0u);continue;}
         const side_t &s=sides[line.sidenum[side]];
-        put((uint32_t)s.textureoffset);put((uint32_t)s.rowoffset);
+        put((uint32_t)lampSideOffset(line.sidenum[side]));put((uint32_t)s.rowoffset);   // as wallLights takes it
         put((uint32_t)s.toptexture);put((uint32_t)s.bottomtexture);put((uint32_t)s.midtexture);
         put((uint32_t)shown(s.toptexture));put((uint32_t)shown(s.bottomtexture));put((uint32_t)shown(s.midtexture));
         put((uint32_t)shown(wallFillTexture(line,side,false)));put((uint32_t)shown(wallFillTexture(line,side,true)));

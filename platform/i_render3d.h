@@ -51,6 +51,9 @@ void I_Render3DToggleFlashlight(void);
 /* Aim the sun where the crosshair points, kept for this map and hour in the
    player's derpinfo.txt; back: that aim taken out again (scene3d/sun_aim.cpp). */
 void I_Render3DSunAim(int back);
+/* Keep this weather: F4's climate kept as this map's own in the player's derpinfo.txt and F4's
+   rows set back to Map's own; back: this map's kept climate taken out (scene3d/climate_keep.cpp). */
+void I_Render3DKeepClimate(int back);
 /* The view level again (a pad's Center view). */
 void I_Render3DCenterView(void);
 /* The key left of 1: steps F4's "Show FPS" on (off, window title, FPS, full) and saves it. */

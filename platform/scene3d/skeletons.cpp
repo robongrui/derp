@@ -91,12 +91,12 @@ static void skeletonOf(const SkeletonReference &ref,int lump,float yaw,const Spr
     const doom_rig3d_view *view=nullptr;
     static const bool fitOnly=M_CheckParm((char*)"-skeletonfitonly")!=0;
     // Known to have none (skeletons_stock.h): no fitting, no skeleton (its wounds: wounds.cpp's patch matching).
-    if(!fitOnly&&doom_stock_skeleton_none_for(name,image.width,image.height,image.pixels.data())) {
+    if(!fitOnly&&doom_stock_skeleton_none_for(stockArtName(name,image),image.width,image.height,stockArtPixels(image))) {
         s.yaw=yaw;s.fit=0;lumpOfImage[&image]=lump;byLump[lump]=std::move(s);
         return;
     }
     if(fitOnly) {}
-    else if(const doom_stock_rig3d *rig=doom_stock_rig3d_for(name,image.width,image.height,image.pixels.data(),&view)) {
+    else if(const doom_stock_rig3d *rig=doom_stock_rig3d_for(stockArtName(name,image),image.width,image.height,stockArtPixels(image),&view)) {
         // x toward the body's left, y toward its back: the drawing's right is x cos + y sin, the eye x sin - y cos away.
         float a=view->yaw*doomPi/180,c=std::cos(a),sn=std::sin(a);
         for(int j=0;j<SKELETON_JOINTS;++j) {
@@ -107,7 +107,7 @@ static void skeletonOf(const SkeletonReference &ref,int lump,float yaw,const Spr
         placed.deep=placedByHand=true;
     }
     if(fitOnly) {}
-    else if(const doom_stock_skeleton *hand=doom_stock_skeleton_for(name,image.width,image.height,image.pixels.data())) {
+    else if(const doom_stock_skeleton *hand=doom_stock_skeleton_for(stockArtName(name,image),image.width,image.height,stockArtPixels(image))) {
         memcpy(placed.joint,hand->joint,sizeof placed.joint);
         placedByHand=true;
     }

@@ -172,9 +172,11 @@ std::shared_ptr<GpuBounce> gpuBounceStart(const BakeMap &onMap,const std::vector
 
 bool gpuBounceGather(GpuBounce &b,const GpuGatherPass &p,std::vector<std::array<float,6>> &values) {
     values.assign(b.samples,{});
-    if(!p.sideAlbedo||!p.flatAlbedo||!p.level||!p.flatCells||!p.wallCells||!p.contact)return false;
+    if(!p.sideAlbedo||!p.flatAlbedo||!p.thingAlbedo||!p.level||!p.flatCells||!p.wallCells||!p.contact)return false;
+    // The decorations' albedos follow the flats' (bounce_gather.comp reads them past two a sector of the map).
+    if(p.flatAlbedo->size()!=2*(size_t)b.map.mapB[3])return false;
     const size_t layer=(size_t)mapWidth*mapHeight;
-    // The statics: side and flat albedos, sector levels, the weather's ground.
+    // The statics: side, flat and decoration albedos, sector levels, the weather's ground.
     std::vector<uint32_t> &st=b.staticWords;st.clear();
     uint32_t offsets[4];
     auto rgbs=[&](const std::vector<std::array<float,3>> &from) {
@@ -182,7 +184,7 @@ bool gpuBounceGather(GpuBounce &b,const GpuGatherPass &p,std::vector<std::array<
         for(const auto &rgb:from)for(float c:rgb)st.push_back(f2u(c));
         return at;
     };
-    offsets[0]=rgbs(*p.sideAlbedo);offsets[1]=rgbs(*p.flatAlbedo);
+    offsets[0]=rgbs(*p.sideAlbedo);offsets[1]=rgbs(*p.flatAlbedo);rgbs(*p.thingAlbedo);
     offsets[2]=(uint32_t)st.size();
     for(float l:*p.level)st.push_back(f2u(l));
     offsets[3]=(uint32_t)st.size();
@@ -211,11 +213,11 @@ bool gpuBounceGather(GpuBounce &b,const GpuGatherPass &p,std::vector<std::array<
     BounceJob base=bounceJob(b);
     u.j=base.j;std::memcpy(u.grid,base.grid,16);std::memcpy(u.dims,base.dims,16);
     u.pass[0]=(uint32_t)p.pass;u.pass[1]=(uint32_t)p.passes;
-    u.pass[2]=(p.lights?1u:0u)|(p.skyDome?2u:0u)|(p.adapts?4u:0u)|(p.split?8u:0u)|(p.settles?16u:0u)|(p.wets?32u:0u)|(p.weather?64u:0u)|(p.trueLamps?128u:0u);
+    u.pass[2]=(p.lights?1u:0u)|(p.skyDome?2u:0u)|(p.adapts?4u:0u)|(p.split?8u:0u)|(p.settles?16u:0u)|(p.wets?32u:0u)|(p.weather?64u:0u)|(p.trueLamps?128u:0u)|(linearLightBytes()?256u:0u)|(p.dome?512u:0u)|(p.skyLast==2?1024u:p.skyLast==1?2048u:0u);   // 256: the light maps' bytes linear (light_bytes.h)
     std::memcpy(u.statics,offsets,16);
     u.lights[0]=0;u.lights[1]=(uint32_t)(4*layer);u.lights[2]=(uint32_t)(4*layer+wallWords);u.lights[3]=(uint32_t)layer;
     for(int c=0;c<3;++c) {u.sunEnergy[c]=p.sunEnergy[c];u.lies[c]=p.lies[c];u.skyRadiance[c]=p.skyRadiance[c];}
-    u.sunEnergy[3]=p.day;u.lies[3]=p.skyGain;u.skyRadiance[3]=p.skyGlow;u.more[0]=p.most;u.more[1]=p.sunGain;
+    u.sunEnergy[3]=p.day;u.lies[3]=p.skyGain;u.skyRadiance[3]=p.skyGlow;u.more[0]=p.most;u.more[1]=p.sunGain;u.more[2]=p.overcast;
     const uint32_t group=gpucompute::groupSize(gpucompute::Kernel::BounceGather);
     std::vector<float> got(b.samples*6);
     bool ok=gpuSliced(b.samples,loadingOnThisThread()?8192:1024,b.samples,[&](size_t first,size_t n) {

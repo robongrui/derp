@@ -35,6 +35,9 @@ void gpuUpdateTexture(const GpuTextureRef &texture,GpuFormat format,const std::v
 float gpuFrameLight();
 // Its bright end: the brightest channel that nine tenths of the view lie under, 0-1.
 float gpuFrameBright();
+// Both are of the world alone, the sky left out; this is the share of the metered view the
+// world is, 0-1 (1 before the first reading). Under a little of it the eye holds.
+float gpuFrameWorld();
 // Reads an emissive mask image as value*alpha in [0,1]; false if unreadable or the wrong size.
 bool platformReadMask(const char *path,int width,int height,std::vector<float> &values);
 // The most MSAA samples the GPU offers for the world targets (1: none).
@@ -80,8 +83,15 @@ struct Vertex { float x,y,z,u,v,light; unsigned mode; float red=0,green=0,blue=0
 // skyWind: where the level's steady wind blows (xy, unit), how strong (z: 0 still air - 1 a gale), for the sky's clouds.
 // skyCloud: the map's own place in the cloud field (xy), and its cover and backdrop (game_mood).
 // skyState: how much weather, steady (x), how far into night (y); sky/cloud_state.glsl.
-struct Uniforms { float eye[4],right[4],forward[4],up[4],projection[4],effects[4],materials[4],flashlightTint[4],fog[4],map[4],water[4],sun[4],bake[4],fx[4],fx2[4],texFilter[4],outdoor[4],haze[4],mood[4],weather[4],phobos[4],weatherTint[4],fallColor[4],settleColor[4],bank[4],bankColor[4],climate[4],beam[4],beamAim[4],beamLight[4],farFog[4],farFogRange[4],flicker[4][4],clearing[8][4],rush[4],eyes[4],skyLayers[4],skyShape[4],skyExtent[4],skyWind[4],skyCloud[4],skyState[4],shadowSkip[4]; };
-static_assert(sizeof(Vertex)==68&&sizeof(Uniforms)==848,"Shader buffer layout");
+// skyRows: the plain painting's row fraction at the horizon (x) and rows a unit of rise (y, as a fraction):
+// sky.frag shows row fraction x-rise*y (sky_layers.cpp's skyPlainRows); zw: where a painted moon stands (sky_planet.cpp).
+// skyPlanet: a painted planet drawn as a real body (sky_planet.cpp, sky/planet.glsl), all zero for none.
+// air: the air's fog out under the sky (x, per unit; c.fog.x is the rooms'), 1 when the sky bake's share
+// tells the open air along the view (y; else the cells' sectors: shaders/world/open_air.glsl); zw unused.
+// skySpace: 1 when open space is recreated (x; sky_space.cpp, sky/space.glsl); how starry (y) and how varied (z) its painting is; w: the dev tools' light curve (DERP_LIGHTCURVE, exposure.cpp's lightCurveGamma; no shader reads the painting's brightness). x is 2 with BTSX E2's ridge along its foot.
+// skyRidge: that ridge's glow (rgb, w 1 when drawn), whether flares, curtains and haze show (xyz), and the three flares' places (column, row; sky/ridge.glsl).
+struct Uniforms { float eye[4],right[4],forward[4],up[4],projection[4],effects[4],materials[4],flashlightTint[4],fog[4],map[4],water[4],sun[4],bake[4],fx[4],fx2[4],texFilter[4],outdoor[4],haze[4],mood[4],weather[4],phobos[4],weatherTint[4],fallColor[4],settleColor[4],bank[4],bankColor[4],climate[4],beam[4],beamAim[4],beamLight[4],farFog[4],farFogRange[4],flicker[4][4],clearing[8][4],rush[4],eyes[4],skyLayers[4],skyShape[4],skyExtent[4],skyWind[4],skyCloud[4],skyState[4],shadowSkip[4],skyRows[4],skyPlanet[6][4],skySpace[4],sea[4],air[4],skyRidge[4][4]; };
+static_assert(sizeof(Vertex)==68&&sizeof(Uniforms)==1072,"Shader buffer layout");
 using Flash=doom_flash_t;
 // 63 lights keep the FlashSet uniform block under 4 KB and fit the 64-bit light masks.
 constexpr unsigned maxLights=63;
@@ -132,7 +142,10 @@ struct Settings {
     float fov=90;
     float flashlightTintGain=1;
     int emissive=1, fog=1, palette=0;
+    int liquidMist=1; // Low mist sheets over liquids and damaging floors (atmosphere.cpp's buildMist), apart from the fog.
+    int air=0; // How thick the haze lies with the fog on: 0 the map's own (DERPINFO air, else normal), 1 clear, 2 thin, 3 normal, 4 thick.
     int bloom=1; // With emissive: glowing texels, eyes and fullbright pickups bleed a soft halo.
+    int glowFinder=0; // Off by default: it misses more lights than it finds, though it beats none. A PWAD's own artwork that looks like a light fixture glows and lights as a lamp, though no name list knows it (scene3d/glow_finder.cpp).
     int detail=1; // Derived normal maps and palette gloss.
     int variedHighlights=1; // Gloss highlights tighten on smooth artwork and spread on busy artwork, per palette ramp.
     int unevenTiles=1; // Tiles painted into floors each lie a little crooked, with a lit or shadowed lip where they meet.
@@ -146,8 +159,11 @@ struct Settings {
     int sun=1; // Sun shadows baked at level load from the sky texture.
     int bakedLights=1; // Static lights baked at level load; nearby dynamic copies add flicker and detail.
     int lightModel=1; // 1 Whole level, the standard: the level lit as one model by its own lights (PLAN-light-model.md). 0 Classic: Doom's sector light with the bakes on top.
-    float surfaceReturn=2; // With lightModel 1: how much lighter than their artwork the surfaces count when light bounces off them (1-3). 2 since the bounce keeps its energy (PLAN-bounce-energy.md): 3 made up for what it lost.
+    float surfaceReturn=3; // With lightModel 1: how much light the surfaces give back, times their artwork's mean in linear light (0-6, F4 in steps of 0.5; bounce_albedo.cpp). 3 since the reflectance is linear (PLAN-overcast.md): it keeps Hexen's lit rooms near what display colours at 1 gave, and pale and dark stone their true ratio (DOOM's flats at a median 0.31, a tenth at the cap).
     int lightByLogic=0; // With lightModel 1, a test: the mapper's light levels set no brightness; lamps in full, daylight by the hour, no fill.
+    int lampReachFar=0; // With lightModel 1: lamps keep their full strength to three quarters of their reach and fainter lamps count (baked_lighting.h's bakeWholeWindow). 0: the old window, as the game was.
+    int lightCurve=0; // With lightModel 1: light is shown as a screen shows real light (world.frag's lightCurve, g 1.6), so a dim room beside a bright yard both show. Drawing only.
+    int sunBounceStrong=0; // With lightModel 1: a sunlit surface lights the room round it at the sky's strength (bake_bounce.cpp's bounceSunGain 8, not 3).
     float fillLight=0; // With lightModel 1: how much of the mapper's light level a room keeps as light with no source (0-1).
     float lampTail=0; // Baked lamps light on past their radius at this share, falling with the square of the distance (BakeLight::tail, 0-0.5): a bright room spills into the dark one beside it.
     int doorwayLight=0; // An opening from a brighter room lights the darker room beside it like a soft lamp, in the bake (bake_doorways.cpp).
@@ -195,7 +211,11 @@ struct Settings {
     int explosions=1; // Rockets and barrels: a fireball drawn per blast, sparks, smoke, a lingering light, the barrel in pieces (explosions.cpp).
     int heatHaze=0; // Stepped raster shimmer above lava, hot floors and flames.
     int eyeAdaptation=1; // Brief stepped over/underexposure when the light changes.
+    int eyeOpens=17; // How far eye adaptation may open up in the dark, in tenths of the exposure (exposure.cpp): 17, 40 or 80.
     int splashes=1; // Ripple rings where things land or walk in liquids, spouts where shots hit them; bubbles and sinking in thick ones.
+    int waterfallFoam=1; // Foam, spray and mist where walls of falling water come down (scene3d/waterfall_foam.cpp).
+    int waterFlow=2; // Water that feeds or is fed by a fall moves (scene3d/water_flow.cpp): 0 off, 1 per sector (inferred currents, falls sliding down), 2 smooth (the flow field, world/flow.glsl).
+    int waterfallLips=0; // Water rolling over the lip of a step of falling water: its radius in map units, 0 square (scene3d/water_lips.cpp). Parked: PLAN-water-lips.md.
     int dust=1; // Specks glinting in sunbeams and the flashlight beam.
     int embers=1; // A few sparks rising from flames, blown along by the game's wind.
     int phobos=0; // (From mode.) Physically accurate Phobos (p_phobos.h): DOOM's first episode with Phobos' gravity, friction and real knockback.
@@ -225,10 +245,7 @@ struct Settings {
     int thingShadows=1; // Decorations (columns, trees, hanging bodies) cast baked shadows.
     int lightFlow=1; // Brighter sectors light their neighbors through openings, flicker included.
     int ceilingCaustics=1; // Liquid caustics also ripple on the ceilings above.
-    int causticsComputed=1; // Caustics are the light the liquid flat's waves gather, sharpening with distance from the water.
-    int causticsGrow=1; // Caustic shapes grow from 2 to 4 units per texel with distance from the water.
     int causticsAngle=1; // Flashlight caustics follow how much the water reflects at the beam's angle.
-    int causticsSway=1; // Caustics sway with the wave slope, more the farther the light travels.
     int causticsSprites=1; // Monsters and things near liquids catch the caustics too.
     int causticsShots=0; // Muzzle flashes and projectiles over liquids throw caustics, not just the flashlight.
     int dampShores=1; // Walls and banks just above liquids turn darker and damp up to a ragged line.
@@ -247,7 +264,10 @@ struct Settings {
     int killShotsCarry=1; // With shootableLights: a hitscan shot that kills its target carries on to spark and break lights behind it.
     int glassReflections=1; // Experiment: the nearest window mirrors the world, drawn again like the liquid reflection.
     int weaponLighting=1; // The weapon's painted sheen and light come out at load; lights around the player relight it.
-    int weaponArt=0; // With weaponLighting: 1 relights frames rendered from 3D models (weapon pack) where there are some.
+    int weaponArt=1; // With weaponLighting: 1 lights the weapon by its true shape where the weapon pack beside the game has the frame (weapon_pack.cpp), 0 by the shape guessed from the drawing.
+    int weaponMaterials=1; // With weaponLighting: a weapon the game has a material table for (Hexen's) is relit per material (weapon_materials.cpp).
+    int weaponGlowLight=1; // With weaponMaterials: the weapon's glowing parts light the room and spill over the hand holding it.
+    int weaponUnderglow=1; // With weaponLighting: a glowing liquid close below (nukage, slime, lava) lights the weapon from below (weapon.cpp's probe).
     // Sound, though graphics.cfg keeps it: the mixer is told in applySettings.
     int musicDevice=0; // What plays the music: 0 SoundFont, 1 OPL FM, 2 the Mac's own synthesizer.
     int soundtrack=1; // 0 the PC scores; recordings where their pack is beside the game WADs: 1 PlayStation, 2 3DO, 3 IDKFA remix, 4 originals.
@@ -290,6 +310,7 @@ struct Settings {
     int poolPoints=64; // Whole-level lighting: points a glowing pool's light is traced from, 64, 32 or 16 (bake_lights.cpp's buildPoolAreas); fewer bake and re-bake faster near nukage.
     int skipHiddenGeometry=1; // Walls, flats and things the BSP walk finds hidden from the eye are left out each frame.
     int preset=3; // F4 Graphics, Display: the preset the options that cost frame time are set as (settings_presets.cpp): 0 none (custom), 1 lowest, 2 handheld, 3 balanced (these defaults), 4 high, 5 everything.
+    int planets=1; // A painted planet drawn as a real body (sky_planet.cpp): 0 as painted, 1 real, its sun moving on a little every map.
     int skyCache=0; // The sky painted a little at a time into a small cube instead of live: 0 real time, 1 fine, 2 chunky (gpu3d/sky_cache.cpp).
 };
 // glassFrame: on textures with monitor screens, where each glass pixel sits
@@ -298,7 +319,7 @@ struct Settings {
 // brushedDown: the artwork's streaks run along v, so bare metal is brushed
 // that way (withRelief); otherwise along u. blank: the share of smooth
 // texels; only mostly blank metal is brushed.
-struct Image { bool opaque=true; std::vector<byte> pixels; GpuTextureRef texture,glassFrame,relief; int width=0,height=0,left=0,top=0; std::array<float,3> glow={1,1,1}; float glowWeight=0,glowHeight=0.85f; std::array<float,3> emissionColor={}; float emissionWeight=0,emissionCoverage=0,emissionU=0,emissionV=0; std::vector<byte> emission,screens; std::array<float,3> average={},brightest={}; bool averaged=false,brightened=false; bool leaded=false; bool indicator=false; /* a switch's lamp: it glows and lights next to nothing, and is no lamp a sector's flicker is for */ bool brushedDown=false; float blank=0; };
+struct Image { bool opaque=true; std::vector<byte> pixels; GpuTextureRef texture,glassFrame,relief; int width=0,height=0,left=0,top=0; std::array<float,3> glow={1,1,1}; float glowWeight=0,glowHeight=0.85f; std::array<float,3> emissionColor={}; float emissionWeight=0,emissionCoverage=0,emissionU=0,emissionV=0; std::vector<byte> emission,screens; std::array<float,3> average={},brightest={},linearAverage={}; bool averaged=false,brightened=false,linearised=false; /* linearAverage: the mean in linear light (bounce_albedo.cpp) */ bool leaded=false; bool indicator=false; /* a switch's lamp: it glows and lights next to nothing, and is no lamp a sector's flicker is for */ bool brushedDown=false; float blank=0; int spriteLump=-1; /* the sprite lump it was drawn from (keepSprite), else -1 */ };
 
 // Frame profiling for the performance smoke test (I_Render3DProfile).
 struct Profile { bool enabled=false; unsigned skip=0; const char *screenshotPath=nullptr; I_Render3DFrameProfile frame={}; };
@@ -390,6 +411,7 @@ struct ScreenLayout { float uiX,uiY,uiWidth,uiHeight; StatusBarPlace bar; };
 struct FrameView {
     Uniforms camera;
     float uiX,uiY,uiWidth,uiHeight,worldX,worldY,worldW,worldH;
+    float weaponX,weaponW;   // the weapon layer's columns: the frame's, or the view's where it is wider (weapon.cpp)
     StatusBarPlace bar;
 };
 // The status bar for the present pass (present.frag's bar, barSpan, barSide): its rect in screen uv,
@@ -442,6 +464,7 @@ const std::vector<unsigned> &hudPixels(const unsigned *pixels,bool &changed);
 const std::vector<std::array<float,4>> &sectorInfo();
 SurfaceBinding surfaceBinding(int key);
 std::vector<SpriteDraw> weaponDraws(const Uniforms &camera);
+void weaponLayerFrame(float uiX,float uiW,float layerX,float layerW);   // weapon.cpp
 std::vector<Vertex> crosshairVertices(float worldW,float worldH);
 // status_bar.cpp: the screen's own size (the drawable; the render may be smaller), the layout for a
 // render of w x h (prepareFrame), and what the present pass needs to draw the bar.

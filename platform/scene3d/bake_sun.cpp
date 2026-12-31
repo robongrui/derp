@@ -234,6 +234,22 @@ static void bakeShafts() {
         if(visible<0.5f)continue;
         beam(mapOrigin[0]+(x+0.5f)*mapCell,mapOrigin[1]+(y+0.5f)*mapCell,bakeMap.sectors[sector].floor,sector,visible);
     }
+    // Over open ground, where the game wants it (Game_OpenGroundRays: Heretic's E3, the light through
+    // the sea): faint shafts, one per 64 units of sunlit floor, up to the sky ceiling. No dust there
+    // (beamAir stays the rooms'): only the shafts.
+    if(float rays=Game_OpenGroundRays();rays>0) {
+        int wide=std::max(1,(int)std::lround(64/mapCell));
+        for(int by=0;by<mapHeight;by+=wide)for(int bx=0;bx<mapWidth;bx+=wide) {
+            int x=std::min(mapWidth-1,bx+(int)(hashUnit(bx,by,0x5a1bu)*wide)),y=std::min(mapHeight-1,by+(int)(hashUnit(bx,by,0x5a1cu)*wide));
+            size_t i=(size_t)y*mapWidth+x;int sector=seamCells[i].own;
+            if(sector==noSector||indoor[sector]||!bakeMap.sectors[sector].sky||sectors[sector].floorpic==skyflatnum)continue;
+            float visible=contactCells[4*i+2]/255.0f;
+            if(visible<0.5f||sunDirection[2]<0.1f)continue;
+            const BakeSector &own=bakeMap.sectors[sector];
+            float length=std::min((own.ceiling-own.floor)/sunDirection[2],2040.0f);
+            if(length>=48)sunShafts.push_back({mapOrigin[0]+(x+0.5f)*mapCell,mapOrigin[1]+(y+0.5f)*mapCell,own.floor,length,visible*rays,sector,own.floor});
+        }
+    }
     // And where it lands on a wall: a low sun through a window, or through a hole onto the far
     // side of the room, lights the wall and not the floor, and that light had no beam. One per
     // 24 units of wall along and up, jittered as the floor's, on the sides turned to the sun:

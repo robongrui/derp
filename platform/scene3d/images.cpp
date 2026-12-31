@@ -2,6 +2,9 @@
    relief, emissive masks and monitor glass; average and brightest colors. */
 #include "internal.h"
 #include "../sprite_flash.h"
+extern "C" {
+#include "../audio/wall_glow.h"
+}
 
 namespace doom3d {
 std::vector<unsigned> paletteLUTColors(const unsigned *palette) {
@@ -343,16 +346,24 @@ static Image &withLeadedRelief(Image &image) {
     if(!image.relief)I_Error((char*)"Could not allocate a GPU texture");
     return image;
 }
-// Masks live beside graphics.cfg, or in the directory selected by -emissive.
-static std::vector<byte> emissionMask(const char *name,bool flat,int w,int h,const byte *pixels) {
+// Textures the glow finder looked at (Settings::glowFinder), by image key: loaded again when it changes.
+static std::unordered_set<int> glowGuessed;
+static int glowFinderLoaded=-1;
+// Masks live beside graphics.cfg, or in the directory selected by -emissive. source: the wall
+// texture's index, or the flat's lump.
+static std::vector<byte> emissionMask(const char *name,bool flat,int source,int w,int h,const byte *pixels) {
     std::vector<byte> mask((size_t)w*h,0);
     int paletteLump=W_GetNumForName((char*)"PLAYPAL");
     if(W_LumpLength(paletteLump)<768) I_Error((char*)"Invalid emissive palette");
     const byte *palette=(const byte*)W_CacheLumpNum(paletteLump,PU_CACHE);
     int kind=Game_GlowKind(name,flat);
     if(kind==DOOM_EMISSIVE_LAMP&&!flat&&doom_key_door(name))kind=DOOM_EMISSIVE_KEY;
+    // A PWAD's own switch art: its lamps in any colour (BTSX's are blue, white and orange too),
+    // as blocks of four or more. Stock switches keep the red and green rule checked on each.
+    bool switchArt=kind==DOOM_EMISSIVE_SWITCH&&customWallArt(source);
+    int pixelKind=switchArt?DOOM_EMISSIVE_SWITCH_ANY:kind;
     for(size_t i=0;i<mask.size();++i)
-        mask[i]=doom_emissive_pixel(kind,palette+pixels[2*i]*3,pixels[2*i+1]);
+        mask[i]=doom_emissive_pixel(pixelKind,palette+pixels[2*i]*3,pixels[2*i+1]);
     // A switch's lamp is a block of lit pixels; a single row of them is the bright top edge
     // painted on its red button (SW1COMP, SW1EXIT, SW1GRAY, SW1STON6: 9 by 1 under an unlit
     // lamp), which glowed alone in the dark as if the button were the light.
@@ -360,7 +371,22 @@ static std::vector<byte> emissionMask(const char *name,bool flat,int w,int h,con
         std::vector<byte> lit=mask;
         for(int y=0;y<h;++y)for(int x=0;x<w;++x)
             if(lit[(size_t)y*w+x]&&!(y>0&&lit[(size_t)(y-1)*w+x])&&!(y+1<h&&lit[(size_t)(y+1)*w+x]))mask[(size_t)y*w+x]=0;
+        if(switchArt)keepBlocks(mask,w,h,4);
     }
+    // Art no name list knows, a PWAD's own (glow_finder.cpp): a wall built from lamp patches
+    // glows where they show; with the glow finder, artwork that looks like a fixture glows.
+    if(kind==DOOM_EMISSIVE_NONE&&(flat?customFlatArt(source):customWallArt(source))) {
+        bool found=!flat&&lampPatchMask(source,w,h,pixels,palette,mask);
+        bool guessed=false;
+        if(!found) {
+            glowGuessed.insert(flat?-1-source:source);
+            if(settings.glowFinder)guessed=paintedLampMask(w,h,pixels,palette,mask);
+        }
+        // DERP_GLOWLOG: names each texture these rules light.
+        if((found||guessed)&&getenv("DERP_GLOWLOG"))
+            fprintf(stderr,"Glow %s: %s %s\n",found?"from lamp patches":"finder",flat?"flat":"wall",name);
+    }
+    if(switchArt&&getenv("DERP_GLOWLOG"))fprintf(stderr,"Glow switch art: %s\n",name);
     std::string root=graphicsConfig;
     size_t slash=root.find_last_of("/\\");
     root=slash==std::string::npos?"Emissive":root.substr(0,slash+1)+"Emissive";
@@ -431,6 +457,13 @@ void rebrickSwitched() {
     if(rebrickLoaded>=0&&rebrickLoaded!=settings.rebrick)for(int index:rebrickable)images.erase(index);
     rebrickLoaded=settings.rebrick;
 }
+void glowFinderSwitched() {
+    if(glowFinderLoaded>=0&&glowFinderLoaded!=settings.glowFinder) {
+        for(int key:glowGuessed)images.erase(key);
+        glowGuessed.clear();
+    }
+    glowFinderLoaded=settings.glowFinder;
+}
 /* At level load: every wall texture a side names, shown or not, and the
    other face of each switch. The level's first frame is built whole, but a
    shut door's track and a pressed switch have no face then: each cost a
@@ -455,6 +488,11 @@ void precacheWalls() {
         if(Game_ScreenTexture(name,0))want[texture]=1;
     }
     for(int texture=1;texture<numtextures;++texture)if(want[texture])wallImage(texture);
+    // The ambience asks after this (audio/wall_glow.h): a computer wall hums only if lit.
+    Ambience_WallGlows=[](int texture)->int {
+        auto found=images.find(texture);
+        return found==images.end()||found->second.emissionWeight>0;
+    };
 }
 /* Texture keys: wall index >=0, WAD lump = -1-lump. */
 Image &wallImage(int index) {
@@ -464,7 +502,7 @@ Image &wallImage(int index) {
     if(w<1||h<1||w>8192||h>8192) I_Error((char*)"Unsupported texture dimensions");
     std::vector<byte> pixels((size_t)w*h*2); R_CopyIndexedTexture(index,pixels.data());
     char name[9]; R_TextureName(index,name);
-    auto mask=emissionMask(name,false,w,h,pixels.data());
+    auto mask=emissionMask(name,false,index,w,h,pixels.data());
     bool glowing=std::any_of(mask.begin(),mask.end(),[](byte p){return p!=0;});
     std::vector<byte> frame;auto glass=screenGlass(name,false,w,h,pixels.data(),frame);
     // Lamps painted dim (doom_dim_fixture): each glowing texel is drawn at twice its level, in
@@ -676,7 +714,7 @@ Image &lumpImage(int lump,bool flat) {
         std::vector<byte> pixels(64*64*2);
         for(int i=0;i<4096;++i) {pixels[2*i]=data[i];pixels[2*i+1]=255;}
         char name[9];memcpy(name,lumpinfo[lump].name,8);name[8]=0;
-        auto mask=emissionMask(name,true,64,64,pixels.data());
+        auto mask=emissionMask(name,true,lump,64,64,pixels.data());
         bool glowing=std::any_of(mask.begin(),mask.end(),[](byte p){return p!=0;});
         std::vector<byte> frame;auto glass=screenGlass(name,true,64,64,pixels.data(),frame);
         // Animated flats (liquids, lights) change their tiles every frame.
@@ -751,7 +789,7 @@ void finishSpriteArt(SpriteArt &art,const char *name,const byte *palette,bool ey
     // artwork is searched for them (sprite_eyes.h).
     if(eyes) {
         std::vector<byte> found;
-        if(!doom_stock_eyes(name,w,h,pixels,found))found=doom_sprite_eyes(w,h,pixels,palette);
+        if(!doom_stock_eyes(stockArtName(name,w,h,pixels),w,h,stockArtPixels(name,w,h,art.left,art.top,pixels),found))found=doom_sprite_eyes(w,h,pixels,palette);
         for(size_t i=0;i<found.size();++i)if(found[i]) {normals[2*i]=255;normals[2*i+1]=(byte)(192+found[i]*63/255);}
     }
     // A barrel's slime top glows as eyes do (eyeGlow): the nukage rule
@@ -772,7 +810,7 @@ void finishSpriteArt(SpriteArt &art,const char *name,const byte *palette,bool ey
 }
 Image &keepSprite(int lump,SpriteArt &art) {
     Image image=upload(art.w,art.h,art.pixels.data(),art.left,art.top,nullptr,art.normals.data());
-    image.glow=art.glow;image.glowWeight=art.glowWeight;image.glowHeight=art.glowHeight;
+    image.glow=art.glow;image.glowWeight=art.glowWeight;image.glowHeight=art.glowHeight;image.spriteLump=lump;
     return images.emplace(-1-lump,std::move(image)).first->second;
 }
 // What I_SetPalette (i_sdl_video.c) makes of each palette in PLAYPAL at the
@@ -813,6 +851,19 @@ const byte *playpal() {
     if(!copied) {memcpy(palette,W_CacheLumpName((char*)"PLAYPAL",PU_CACHE),sizeof(palette));copied=true;}
     return palette;
 }
+// COLORMAP's light tables (34 of 256), copied once. Kept as a pointer into the zone, they went stale:
+// any PU_CACHE lookup of the lump (the bake cache's key, each level load) leaves it purgeable, and
+// once the zone's rover had come round, ragdolls drew through whatever lump took its place, a speckle
+// of grey, black and purple (BTSX's pinkies, "from time to time": the user).
+const byte *lightTables() {
+    static std::vector<byte> tables;
+    if(tables.empty()) {
+        int lump=W_GetNumForName((char*)"COLORMAP");
+        tables.assign(34*256,0);
+        memcpy(tables.data(),W_CacheLumpNum(lump,PU_CACHE),std::min(tables.size(),(size_t)W_LumpLength(lump)));
+    }
+    return tables.data();
+}
 std::array<float,3> paletteColor(const std::array<float,3> &color) {
     static std::vector<int16_t> nearest;
     if(nearest.empty())nearest.assign(32*32*32,-1);
@@ -849,5 +900,5 @@ std::array<float,3> texelColor(Image &image) {
     }
     return averageColor(image);
 }
-void imagesShutdown() {screenTextShutdown();images.clear();rebrickable.clear();cloudTexture=nullptr;}
+void imagesShutdown() {screenTextShutdown();images.clear();rebrickable.clear();glowGuessed.clear();cloudTexture=nullptr;}
 } // namespace doom3d

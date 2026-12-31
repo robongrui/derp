@@ -65,8 +65,8 @@ extern SDL_GPUSampleCount sampleCount;
 // The main view's colour format: 8-bit, or float for HDR in the scene (applySampleCount).
 extern SDL_GPUTextureFormat sceneFormat;
 extern SDL_GPUGraphicsPipeline *opaquePipeline,*skyPipeline,*skySurfacePipeline,*skyBakePipeline,*skyCachedPipeline,*skyCachedSurfacePipeline,*reflectSkySurfacePipeline,*worldPipeline,*shadowPipeline,*decalPipeline,*particlePipeline,*crestPipeline,*heatPipeline,
-    *weaponPipeline,*solidPipeline,*mistPipeline,*shaftPipeline,*overlayWeaponPipeline,*overlaySolidPipeline,
-    *reflectOpaquePipeline,*reflectSkyPipeline,*reflectWorldPipeline,*emissionPipeline,*blurPipeline,*presentPipeline,*depthPipeline,*prepassPipeline,*coveragePipeline,*corePipeline,*cutoutPipeline,
+    *weaponPipeline,*solidPipeline,*mistPipeline,*shaftPipeline,*shaftScreenPipeline,*overlayWeaponPipeline,*overlaySolidPipeline,
+    *reflectOpaquePipeline,*reflectSkyPipeline,*reflectSkyCachedPipeline,*reflectSkyCachedSurfacePipeline,*reflectWorldPipeline,*emissionPipeline,*blurPipeline,*presentPipeline,*depthPipeline,*prepassPipeline,*coveragePipeline,*corePipeline,*cutoutPipeline,
     *settingsPipeline,*glassPipeline,*reflectPrepassPipeline,*glowParticlePipeline,*lampSheetPipeline;
 // Render targets at the render resolution (width x height); the emission at half, the bloom at bloomSize.
 extern SDL_GPUTexture *multisampleTexture,*colorTexture,*depthTexture,*sceneDepth,*emissionTexture,*emissionDepth,*bloomScratch,*bloomTexture;
@@ -136,6 +136,10 @@ void skyImages(SDL_GPUTextureSamplerBinding images[6]);   // what sky.frag sampl
 bool drawSkyCache(SDL_GPUCommandBuffer *render,const Uniforms &camera);
 bool skyCacheOn(const Uniforms &camera);
 SDL_GPUTextureSamplerBinding skyCacheImage();
+// The liquid mirror's own small cube of the live sky, a face a tic while the
+// water reflects (true when it is there to read: mirrorSkyImage).
+bool drawMirrorSky(SDL_GPUCommandBuffer *render,const Uniforms &camera);
+SDL_GPUTextureSamplerBinding mirrorSkyImage();
 void releaseSkyCache();
 bool opaqueBatch(const std::pair<const int,std::vector<Vertex>> &batch);
 // The opaque batches with full, a pipeline built on world.frag's full opaque shader: each batch

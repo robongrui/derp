@@ -5,6 +5,7 @@
 #include "open_doors.h"
 #include "gpu_trace.h"
 #include "bounce_carry.h"
+#include "bounce_inputs.h"
 #include "../rooms.h"
 #include <memory>
 #include <unordered_set>
@@ -33,6 +34,28 @@ int bounceWholePasses() {
     return 5;
 #endif
 }
+// What a sunlit surface gives back counts this many times what is drawn (the gather's sunInGain),
+// by F4 "Sunlit floors light rooms" (settings.sunBounceStrong; PLAN-light-range.md step 1b). Off, 3:
+// tuned in November, before the eye and the tone curve, so a sunlit carpet does not tint its whole
+// room nor make the wall under its window glow. On, 8: the sky's own strength (skyInGain), so a room
+// the sun shines into is lit by the patch; at 3 the stone beside the patch stays black. The user
+// liked 8 but not to play with by default (2026-11-22). DERP_SUNGAIN=n (dev tools) overrides both.
+static float bounceSunGain() {
+#ifdef DOOM_DEVTOOLS
+    static const int forced=getenv("DERP_SUNGAIN")?std::clamp(atoi(getenv("DERP_SUNGAIN")),1,64):0;
+    if(forced)return (float)forced;
+#endif
+    return settings.sunBounceStrong?8.0f:3.0f;
+}
+// The sky's light per ray that reaches it, inside the solve (the gather's skyInGain): 8. DERP_SKYGAIN=n
+// (dev tools) tries another, to see what is still needed under the light curve (PLAN-light-range.md step 6).
+static float bounceSkyGain() {
+#ifdef DOOM_DEVTOOLS
+    static const int forced=getenv("DERP_SKYGAIN")?std::clamp(atoi(getenv("DERP_SKYGAIN")),1,64):0;
+    if(forced)return (float)forced;
+#endif
+    return 8;
+}
 bool bounceNoTail() {
 #ifdef DOOM_DEVTOOLS
     static const bool none=getenv("DERP_BOUNCENOTAIL")!=nullptr;
@@ -45,7 +68,12 @@ bool bounceNoTail() {
 // 8 bake-only lights (pools as areas).
 int bounceInputs() {
     bool lights=lightBakeKey==lightBakeInputs();
-    return 1|(settings.sun&&sunLevel>0?2:0)|(lights?4:0)|(lights&&(lightBakeKey&2)?8:0)|(settings.lightModel==1?16|((int)std::lround(settings.surfaceReturn*4)<<5)|(settings.skyLight&&ambientKey==bakeThingsKey?4096:0)|(settings.eyeAdaptation?8192:0):0);
+    // Dev tools: the old reflectance, the old dome and the old sky cap (bounce_inputs.h) solve another bounce.
+    int dev=0;
+#ifdef DOOM_DEVTOOLS
+    if(settings.lightModel==1)dev=(bounceAlbedoDisplay()?1<<14:0)|(bounceOvercastOff()?1<<15:0)|((int)bounceSkyLast()<<16);
+#endif
+    return dev|1|(settings.sun&&sunLevel>0?2:0)|(lights?4:0)|(lights&&(lightBakeKey&2)?8:0)|(settings.lightModel==1?16|((int)std::lround(settings.surfaceReturn*4)<<5)|(settings.skyLight&&ambientKey==bakeThingsKey?4096:0)|(settings.eyeAdaptation?8192:0):0);
 }
 namespace {
 using Runner=std::function<void(int,const std::function<void(int)>&)>;
@@ -220,6 +248,13 @@ struct BounceSolve {
     std::array<float,3> sunEnergy={},lies={};
     Weather kind=WEATHER_NONE;
     std::vector<std::array<float,3>> flatAlbedo,sideAlbedo;
+    std::vector<std::array<float,3>> thingAlbedo;   // per decoration (bakeMap.things)
+    // Whole-level lighting's dome (bounce_dome.cpp): walls see their own half of the sky, the last
+    // pass keeps the sky's share in proportion, the bounce is kept to the light maps' top; and how
+    // overcast the sky is, which weights the rays that reach it toward the zenith.
+    bool dome=false;
+    SkyLast skyLast=skyLastDay;
+    float overcastSky=0;
     std::vector<float> level;   // lighting() per sector
     float skyGlow=0;
     // Whole-level lighting: the sky is one emitter for every surface (PLAN-light-model.md,
@@ -320,19 +355,48 @@ void BounceSolve::prepare() {
     const WeatherKind &weather=weatherKind(kind);
     lies=weather.lies?weather.lies():std::array<float,3>{0.8f,0.82f,0.87f};
     if(kind!=WEATHER_NONE)bakeWetness();
-    flatAlbedo.assign((size_t)numsectors*2,{0.5f,0.5f,0.5f});
+    // Whole-level lighting reflects the artwork's mean in linear light (bounce_albedo.cpp); Classic,
+    // and DERP_ALBEDO=display, the mean as shown.
+    const bool shown=!whole||bounceAlbedoDisplay();
+    auto albedoOf=[&](Image &image) {return shown?averageColor(image):linearAverageColor(image);};
+    const std::array<float,3> grey=shown?std::array<float,3>{0.5f,0.5f,0.5f}:linearColor({0.5f,0.5f,0.5f});
+    // An animated flat or wall bounces its whole cycle's colour, not the frame it shows at the
+    // solve's tic: NUKAGE1 to 3 differ, and a re-bake after F4 came out unlike a fresh load.
+    std::map<int,std::array<float,3>> cycles;   // by texture (0 on) or flat (-1 - pic)
+    auto cycleColor=[&](bool wall,int pic)->const std::array<float,3>& {
+        auto found=cycles.find(wall?pic:-1-pic);
+        if(found!=cycles.end())return found->second;
+        std::array<float,3> sum={};int frames=0;
+        for(int at=pic,n=0;n<64;++n) {
+            const auto &mean=albedoOf(wall?wallImage(at):lumpImage(firstflat+at,true));
+            for(int c=0;c<3;++c)sum[c]+=mean[c];
+            ++frames;int following;
+            if(P_PicAnimationNext(wall,at,&following)<=0||following==pic)break;
+            at=following;
+        }
+        for(float &c:sum)c/=frames;
+        return cycles[wall?pic:-1-pic]=sum;
+    };
+    flatAlbedo.assign((size_t)numsectors*2,grey);
     for(int i=0;i<numsectors;++i)for(int ceiling=0;ceiling<2;++ceiling) {
         int pic=ceiling?sectors[i].ceilingpic:sectors[i].floorpic;
-        if(pic!=skyflatnum)flatAlbedo[(size_t)i*2+ceiling]=averageColor(lumpImage(firstflat+flattranslation[pic],true));
+        if(pic!=skyflatnum)flatAlbedo[(size_t)i*2+ceiling]=cycleColor(false,pic);
     }
     // Per side: middle, upper and lower texture.
-    sideAlbedo.assign((size_t)numlines*6,{0.5f,0.5f,0.5f});
+    sideAlbedo.assign((size_t)numlines*6,grey);
     for(int i=0;i<numlines;++i)for(int side=0;side<2;++side) {
         if(lines[i].sidenum[side]<0)continue;
         const side_t &s=sides[lines[i].sidenum[side]];
         short textures[3]={s.midtexture,s.toptexture,s.bottomtexture};
         for(int part=0;part<3;++part)if(textures[part]>0)
-            sideAlbedo[((size_t)i*2+side)*3+part]=averageColor(wallImage(texturetranslation[textures[part]]));
+            sideAlbedo[((size_t)i*2+side)*3+part]=cycleColor(true,textures[part]);
+    }
+    // Decorations as their drawings: kept with each (syncBakeThings), both ways.
+    thingAlbedo.resize(bakeMap.things.size());
+    for(size_t i=0;i<bakeMap.things.size();++i) {
+        const BakeThing &thing=bakeMap.things[i];
+        const float *from=shown?thing.albedo:thing.linear;
+        thingAlbedo[i]={from[0],from[1],from[2]};
     }
     // Bounced light takes the surfaces' own color whole. It used to keep a
     // quarter of it: with 64 rays a sample, whether a few of them landed on
@@ -342,17 +406,45 @@ void BounceSolve::prepare() {
     // rays and the smoothing below take them out (gather, smoothPasses).
     // How light the surfaces count (settings.surfaceReturn): the artwork's own colour times this,
     // its hue kept, no channel past 0.85 (nothing returns all it gets).
-    if(whole&&settings.surfaceReturn>1) {
+    // In linear light (whole-level lighting): every surface, the decorations and what the weather
+    // leaves times surfaceReturn, none past bounceReturnCap. As shown (DOOM, Game_BounceAsDrawn, or
+    // DERP_ALBEDO=display): as before, the walls, flats and what settles lightened, the decorations as drawn.
+    if(whole&&!shown) {
+        lies=linearColor(lies);
+        const float surfaceReturn=bounceSurfaceReturn();
+        for(auto *albedos:{&flatAlbedo,&sideAlbedo,&thingAlbedo})for(auto &a:*albedos)bounceReturn(a,surfaceReturn);
+        bounceReturn(lies,surfaceReturn);
+    } else if(whole&&bounceSurfaceReturn()!=1) {
+        // (Under 1, DOOM's None and 0.5x: darker by that much, as the linear way does.)
+        const float surfaceReturn=bounceSurfaceReturn();
         auto lighter=[&](std::array<float,3> &a) {
-            float peak=std::max({a[0],a[1],a[2],1e-4f}),scale=std::min(settings.surfaceReturn,0.85f/peak);
-            if(scale>1)for(float &c:a)c*=scale;
+            float peak=std::max({a[0],a[1],a[2],1e-4f}),scale=surfaceReturn<1?surfaceReturn:std::min(surfaceReturn,0.85f/peak);
+            if(scale>1||surfaceReturn<1)for(float &c:a)c*=scale;
         };
         for(auto *albedos:{&flatAlbedo,&sideAlbedo})for(auto &a:*albedos)lighter(a);
         lighter(lies);
     }
+    // Water gives back little of the light it gets, and what it does is a reflection in the
+    // light's own colour, not its paint: the flat's blue or green is the artist's word for
+    // water. Counted as its artwork (lighter above), Heretic's water (0.02 0.03 0.50) returned
+    // 85% of the blue and 3% of the red, the brightest surface in the level; ceilings over it
+    // saw little else and, pass by pass, the light between pool and ceiling went pure blue.
+    // So a liquid that doesn't glow returns a tenth, its hue kept at 15%. Glowing ones (nukage,
+    // slime, lava) are their own light and keep their colour.
+    if(whole)for(int i=0;i<numsectors&&i<(int)sectorMist.size();++i) {
+        const SectorMist &mist=sectorMist[i];
+        if(!mist.liquid||mist.toxic||mist.hot||sectors[i].floorpic==skyflatnum)continue;
+        std::array<float,3> &a=flatAlbedo[(size_t)i*2];
+        float luma=0.299f*a[0]+0.587f*a[1]+0.114f*a[2];
+        for(float &c:a)c=luma+(c-luma)*0.15f;
+        float now=std::max(0.299f*a[0]+0.587f*a[1]+0.114f*a[2],1e-4f);
+        for(float &c:a)c*=0.1f/now;
+    }
     level.resize(numsectors);
     for(int i=0;i<numsectors;++i)level[i]=lighting(&sectors[i]);
     skyDome=whole&&settings.skyLight;
+    dome=skyDome&&!bounceOvercastOff();skyLast=bounceSkyLast();
+    overcastSky=dome?bounceOvercast(sun):0;
     if(whole) {
         Rooms_Build();
         const int rooms=Rooms_Count();
@@ -457,11 +549,9 @@ void BounceSolve::run(const Runner &runner) {
     const bool trueLamps=whole&&!asDrawn;
     if(bouncePasses<=1||bounceEightBits())carry=BounceCarry{};
     else if(!region||!carry.on())carry.start(flatCells,layer,floorBounce,wallCells,atlasWidth,atlasStride,atlasHeight);
-    constexpr float skyInGain=8;
-    // What a surface in the sun gives back counts less than the sky's light does: a sun patch
-    // is small and hard, and at the sky's strength the wall under a window glowed in the
-    // colour of the sunlit carpet before it.
-    constexpr float sunInGain=3;
+    const float skyInGain=bounceSkyGain();
+    // What a surface in the sun gives back, at the sky's strength (see bounceSunGain).
+    const float sunInGain=bounceSunGain();
     // out: what the surface the ray hit gives back of its lamps and of the bounce the pass before left on it
     // (true strength: see skyDome); day: of the sun on it, as drawn.
     // Where a ray stopped, as the passes read it: the surface and its texel or cell.
@@ -505,13 +595,12 @@ void BounceSolve::run(const Runner &runner) {
         float again[3]={};   // the bounce the pass before left on it
         std::array<float,3> covered;
         if(hit.kind==rayThing) {
-            const BakeThing &thing=base.things[hit.surface];
-            covered={thing.albedo[0],thing.albedo[1],thing.albedo[2]};albedo=&covered;
+            albedo=hit.surface<thingAlbedo.size()?&thingAlbedo[hit.surface]:&flatAlbedo[0];
             size_t cell=hit.at;
             light=flatAt(floorLight,cell);
             if(bouncePass>0) {
                 if(carry.on())carry.read(carry.flatEntry(false,cell),again);
-                else for(int c=0;c<3;++c)again[c]=beforeFlat[4*((size_t)floorBounce*layer+cell)+c]/255.0f*2;
+                else lightFromBytes(&beforeFlat[4*((size_t)floorBounce*layer+cell)],again);
             }
             visible=contactCells[4*cell+2]/255.0f*0.5f;   // a round thing in the sun: half of what the ray sees of it is lit
         } else if(hit.kind==rayWall) {
@@ -519,7 +608,7 @@ void BounceSolve::run(const Runner &runner) {
             light=&wallCells[4*hit.at];
             if(bouncePass>0) {
                 if(carry.on())carry.read(carry.wallEntry(hit.at,atlasStride),again);
-                else for(int c=0;c<3;++c)again[c]=beforeWall[4*(hit.at+atlasWidth)+c]/255.0f*2;
+                else lightFromBytes(&beforeWall[4*(hit.at+atlasWidth)],again);
             }
             visible=light[3]/255.0f;
         } else {
@@ -528,7 +617,7 @@ void BounceSolve::run(const Runner &runner) {
             light=flatAt(ceiling?ceilingLight:floorLight,cell);
             if(bouncePass>0) {
                 if(carry.on())carry.read(carry.flatEntry(ceiling,cell),again);
-                else for(int c=0;c<3;++c)again[c]=beforeFlat[4*((size_t)(ceiling?ceilingBounce:floorBounce)*layer+cell)+c]/255.0f*2;
+                else lightFromBytes(&beforeFlat[4*((size_t)(ceiling?ceilingBounce:floorBounce)*layer+cell)],again);
             }
             visible=ceiling?0:contactCells[4*cell+2]/255.0f;
             // snowAt's share of covered texels at that depth, roughly.
@@ -547,7 +636,7 @@ void BounceSolve::run(const Runner &runner) {
         // Whole-level lighting takes the lamps' light as baked, at its true strength as it does the sky's
         // (PLAN-bounce-energy.md step 2): what the picture leaves of it is the drawing's business, and the
         // wall beside a lamp, where most of the first bounce comes from, was flattened first.
-        if(lights) {for(int c=0;c<3;++c)shown[c]=light[c]/255.0f*2;if(!trueLamps)fillHeadroom(shown,level[hit.sector]);}
+        if(lights) {lightFromBytes(light,shown);if(!trueLamps)fillHeadroom(shown,level[hit.sector]);}
         for(int c=0;c<3;++c) {
             out[c]=(*albedo)[c]*(shown[c]+again[c]);
             day[c]=(*albedo)[c]*sunEnergy[c]*visible;
@@ -587,7 +676,7 @@ void BounceSolve::run(const Runner &runner) {
         // The sky's light per ray that reaches it, and the most daylight the sample may hold: the same for every place (see skyDome).
         const float gain=skyDome?skyInGain:1,most=skyDome?luminance(skyRadiance.data())*day:0;
         float daylight[3]={};
-        int seen=0;   // rays that reached the sky
+        float seen=0;   // rays that reached the sky, each by its weight on the dome (overcastWeight)
         // The sample's rays as an earlier pass (or solve) kept them, or traced now and kept.
         // The split over the basis is kept from the last pass only (each pass wrote it over the one
         // before): the passes before it leave it out, and with it each kept ray's direction.
@@ -597,7 +686,7 @@ void BounceSolve::run(const Runner &runner) {
         uint32_t words[256];uint64_t wide[256];int wideCount=0;
         for(int n=0;n<rays;++n) {
             float direction[3],hitLight[3]={};RaySeen hit;
-            if(!kept||split)for(int i=0;i<3;++i)direction[i]=tangent[i]*turned[n][0]+bitangent[i]*turned[n][1]+normal[i]*turned[n][2];
+            if(!kept||split||overcastSky>0)for(int i=0;i<3;++i)direction[i]=tangent[i]*turned[n][0]+bitangent[i]*turned[n][1]+normal[i]*turned[n][2];
             if(kept)hit=store->unpack(kept,n,base);
             else {
                 BakeHit stopped;bool skyward=false;
@@ -617,8 +706,9 @@ void BounceSolve::run(const Runner &runner) {
                 }
             }
             if(hit.kind==rayEscaped||hit.kind==raySky) {
-                if(split)addLobes(normal,direction,skyGlow/rays,out+3);
-                if(hit.kind==raySky)++seen;
+                float weight=overcastSky>0?overcastWeight(direction[2],overcastSky):1;
+                if(split)addLobes(normal,direction,skyGlow*weight/rays,out+3);
+                if(hit.kind==raySky)seen+=weight;
                 continue;
             }
             float hitDay[3]={};
@@ -638,19 +728,29 @@ void BounceSolve::run(const Runner &runner) {
         // the sky and lit nothing, while a stronger sky to make up for it left no shade
         // outside. One curve for every place, so nothing steps where a roof begins.
         // The passes before the last hold it at its true strength, for what it lights in turn.
+        // The new dome (dome, bounce_dome.cpp): a wall sees its own half of the sky, no more. Under an
+        // overcast sky a wall facing open country is about half as bright as the open ground: doubled,
+        // it was as bright.
         if(skyDome&&seen>0) {
             constexpr float fullView=0.25f;
-            float view=seen/(float)rays*(std::fabs(normal[2])<=0.5f?2:1);
+            float view=seen/(float)rays*(!dome&&std::fabs(normal[2])<=0.5f?2:1);
             // With F4 Eye adaptation the eye is the picture's own (exposure.cpp), so here the light is
             // plain: in proportion to the sky seen, at its true strength, and at the end down to
             // what is stored, day times the sky's level, which the exposure then brings down.
+            // The old dome took the last pass's share as min(day, view*gain): every place that saw a
+            // quarter of the sky or more stood at the day's level, open ground, a wall facing it and
+            // the foot of that wall alike. The new keeps it in proportion (bounceSkyLast): view*day,
+            // open level ground at the day's level as before, the rest by the share of the sky it sees.
             bool last=bouncePass==bouncePasses-1;
-            float share=adapts?(last?std::min(day,view*gain):view*gain):std::min(1.0f,std::sqrt(view/fullView))*(last?1:gain);
+            float lastShare=!dome||skyLast==skyLastCap?std::min(day,view*gain):skyLast==skyLastDay?view*day:view*gain;
+            float share=adapts?(last?lastShare:view*gain):std::min(1.0f,std::sqrt(view/fullView))*(last?1:gain);
             for(int c=0;c<3;++c)daylight[c]+=skyRadiance[c]*share;
         }
         for(int c=0;c<3;++c)out[c]+=daylight[c];
         // The last pass: down to what can be drawn. Plain up to 0.6 of the sky's level, then a shoulder up to it.
-        if(skyDome&&bouncePass==bouncePasses-1) {
+        // The new dome has none: the bounce keeps up to the light maps' top and the eye and the tone
+        // curve take the range, as they do the lamps'.
+        if(skyDome&&!dome&&bouncePass==bouncePasses-1) {
             float is=luminance(out),knee=most*0.6f;
             if(is>knee&&most>knee) {
                 float fit=knee+(most-knee)*(1-std::exp(-(is-knee)/(most-knee)));
@@ -663,11 +763,15 @@ void BounceSolve::run(const Runner &runner) {
         float even=level[sector]*ambientLobe,split[3]={sampled[3]+even,sampled[4]+even,sampled[5]+even};
         lampLobes(lamps,split);writeBasis(out,split);
     };
-    // Unrounded (8 bits at half scale): bounce also colors the sector light
-    // (lampTint), where 1/32 steps would band.
-    auto encode=[](const float value[3],uint8_t *out) {
-        for(int c=0;c<3;++c)out[c]=(uint8_t)std::min(255L,std::lround(value[c]*0.5f*255));
-    };
+    // Unrounded (8 bits on the curve, light_bytes.h): bounce also colors the sector light
+    // (lampTint), where 1/32 steps would band. Kept to 2 as before the curve reached 32: the
+    // headroom is for the lamp light beside a flame. Outdoors in daylight the bounce stands at
+    // the sky's level, and on Heretic's E1M1 an eighth of its texels sat at 2; past it they
+    // would draw brighter and bluer than they ever have.
+    // The new dome (whole-level lighting with the sky) keeps it to the light maps' top: without its
+    // shoulder the sky's light on open ground and the sun's bounce stand past 2.
+    const float bounceTop=dome?lightBytesTop:2;
+    auto encode=[bounceTop](const float value[3],uint8_t *out) {lightToBytes(value,out,bounceTop);};
     int step=std::max(1,(int)std::lround(16/mapCell));
     // Floors and ceilings blend their samples by the surface, not by the sector: two places
     // share their light when they lie on one floor (or ceiling) at one height with nothing
@@ -755,6 +859,7 @@ void BounceSolve::run(const Runner &runner) {
         GpuGatherPass p;
         p.pass=bouncePass;p.passes=bouncePasses;
         p.lights=lights;p.skyDome=skyDome;p.adapts=adapts;p.split=lobes&&bouncePass==bouncePasses-1;
+        p.dome=dome;p.skyLast=(int)skyLast;p.overcast=overcastSky;p.thingAlbedo=&thingAlbedo;
         p.weather=kind!=WEATHER_NONE;p.settles=weather.settles;p.wets=weather.wets;p.ground=&ground;p.trueLamps=trueLamps;
         for(int c=0;c<3;++c) {p.sunEnergy[c]=sunEnergy[c];p.lies[c]=lies[c];p.skyRadiance[c]=skyRadiance[c];}
         p.skyGlow=skyGlow;p.day=day;p.skyGain=skyDome?skyInGain:1;p.most=skyDome?luminance(skyRadiance.data())*day:0;p.sunGain=sunInGain;
@@ -1021,12 +1126,13 @@ void reapStopped() {
 static uint64_t solveInputs(const BounceSolve &solve) {
     uint64_t h=bakeHash(nullptr,0,0x626F756E6365ull);
     auto add=[&](const void *data,size_t bytes) {h=bakeHash(data,bytes,h);};
-    int flags[]={solve.sun,solve.lights,solve.whole,solve.lobes,solve.fast,solve.adapts,solve.skyDome,(int)solve.kind};
-    float values[]={solve.day,solve.skyGlow,solve.skyShade};
+    int flags[]={solve.sun,solve.lights,solve.whole,solve.lobes,solve.fast,solve.adapts,solve.skyDome,(int)solve.kind,solve.dome,(int)solve.skyLast};
+    float values[]={solve.day,solve.skyGlow,solve.skyShade,solve.overcastSky};
     add(flags,sizeof flags);add(values,sizeof values);
     for(const auto *rgb:{&solve.sunEnergy,&solve.lies,&solve.skyRadiance,&solve.skyEnergy})add(rgb->data(),sizeof(float)*3);
     add(solve.flatAlbedo.data(),solve.flatAlbedo.size()*sizeof(solve.flatAlbedo[0]));
     add(solve.sideAlbedo.data(),solve.sideAlbedo.size()*sizeof(solve.sideAlbedo[0]));
+    add(solve.thingAlbedo.data(),solve.thingAlbedo.size()*sizeof(solve.thingAlbedo[0]));
     add(solve.level.data(),solve.level.size()*sizeof(float));
     add(solve.outside.data(),solve.outside.size());
     return h;
@@ -1053,7 +1159,7 @@ static bool bounceFlicker(const std::shared_ptr<HitStore> &hits) {
     if(settings.lightModel!=1||!bakeDirected||lampGroupCount<=0||flatDirectionCells.empty()||wallDirectionCells.empty()||seamCells.empty())return false;
     const size_t layer=(size_t)mapWidth*mapHeight;
     const uint8_t steady=0x0F;   // no group: the bounce does not flicker
-    auto luma=[](const uint8_t *rgb) {return 77*rgb[0]+150*rgb[1]+29*rgb[2];};
+    auto luma=[](const uint8_t *rgb) {return lightBytesLuma(rgb);};   // in light, not in bytes (light_bytes.h)
     BounceSolve solve;
     solve.rects.push_back({mapOrigin[0]-1,mapOrigin[1]-1,mapOrigin[0]+mapWidth*mapCell+1,mapOrigin[1]+mapHeight*mapCell+1});
     solve.prepare();
@@ -1069,7 +1175,7 @@ static bool bounceFlicker(const std::shared_ptr<HitStore> &hits) {
         uint8_t mark=flatDirectionCells[4*(ceiling*layer+i)+3];
         uint8_t *rgb=&solve.flat[4*((size_t)(ceiling?ceilingLight:floorLight)*layer+i)];
         float share=mark>=16?(mark&15)/15.0f:0;
-        for(int c=0;c<3;++c)rgb[c]=(uint8_t)std::lround(rgb[c]*share);
+        scaleLightBytes(rgb,share);
         if(share<=0)continue;
         any=true;
         int s=seamCells[i].own;
@@ -1081,7 +1187,7 @@ static bool bounceFlicker(const std::shared_ptr<HitStore> &hits) {
             size_t at=4*((size_t)(strip.y+row)*atlasStride+strip.x+column);
             uint8_t mark=wallDirectionCells[at+3];
             float share=mark>=16?(mark&15)/15.0f:0;
-            for(int c=0;c<3;++c)solve.wall[at+c]=(uint8_t)std::lround(solve.wall[at+c]*share);
+            scaleLightBytes(&solve.wall[at],share);
             any|=share>0;
         }
     }
@@ -1091,7 +1197,7 @@ static bool bounceFlicker(const std::shared_ptr<HitStore> &hits) {
     std::vector<uint8_t> group(rooms,0);
     for(int r=0;r<rooms;++r)for(int g=1;g<flickerGroups;++g)if(byGroup[r][g]>(group[r]?byGroup[r][group[r]]:0))group[r]=(uint8_t)g;
     auto markOf=[&](const uint8_t *flickers,const uint8_t *all,int sector)->uint8_t {
-        int r=sector>=0&&sector<numsectors?Rooms_Of(sector):-1,whole=luma(all);
+        int r=sector>=0&&sector<numsectors?Rooms_Of(sector):-1;float whole=luma(all);
         if(r<0||!group[r]||whole<=0)return steady;
         long share=std::lround(std::clamp(luma(flickers)/(double)whole,0.0,1.0)*15);
         return share>0?(uint8_t)(group[r]*16+share):steady;
@@ -1126,11 +1232,13 @@ void bakeBounce() {
     int cached=solve.lobes?1:0;
     // With what decides whether the flicker share is solved at all (bounceFlicker).
     // And the dev tools' switches that change the solve (DERP_BOUNCE8, DERP_BOUNCEHEADROOM,
-    // DERP_BOUNCENOTAIL, DERP_BOUNCEPASSES), so an A/B
+    // DERP_BOUNCENOTAIL, DERP_BOUNCEPASSES, DERP_SUNGAIN, DERP_SKYGAIN, DERP_ALBEDO, DERP_OVERCAST,
+    // DERP_SKYLAST; DERP_SURFACERETURN changes the albedos, which solveInputs hashes), so an A/B
     // with the cache on does not restore the other side's bake.
     int devSwitches=0;
 #ifdef DOOM_DEVTOOLS
-    devSwitches=(bounceEightBits()?1:0)|(getenv("DERP_BOUNCEHEADROOM")?2:0)|(bounceNoTail()?4:0)|(bounceWholePasses()<<8);
+    devSwitches=(bounceEightBits()?1:0)|(getenv("DERP_BOUNCEHEADROOM")?2:0)|(bounceNoTail()?4:0)|
+                (bounceAlbedoDisplay()?8:0)|(bounceOvercastOff()?16:0)|((int)bounceSkyLast()<<5)|(bounceWholePasses()<<8)|((int)bounceSunGain()<<16)|((int)bounceSkyGain()<<24);
 #endif
     int flickerGate[]={bakeDirected?1:0,lampGroupCount,(int)settings.lightModel,devSwitches};
     // The level's carry (bounce_carry.h) is kept with it: the cache restores it in place.
@@ -1157,16 +1265,19 @@ void bakeBounce() {
     if(solve.hits)fprintf(stderr,"3D bounce: %.0f MB of rays kept over the passes%s.\n",(size_t)solve.hits->used/1048576.0,solve.hits->full?" (full: the rest were traced each pass)":"");
     solve.hits.reset();
 #ifdef DOOM_DEVTOOLS
-    // DERP_BOUNCESAT=1: how much of the lamps' light and of the bounce stands at the 8 bits' top (2.0),
-    // and how much of the lamps' light lay past fillHeadroom's knee in an unlit room (0.625): what
-    // the bounce lost to each (PLAN-bounce-energy.md step 2).
+    // DERP_BOUNCESAT=1: how much of the lamps' light and of the bounce stands at its top (the lamps'
+    // lightBytesTop, the bounce's 2; light_bytes.h), how much of the lamps' light lies past 2, and
+    // how much past fillHeadroom's knee in an unlit room (0.625): what the bounce lost to each
+    // (PLAN-bounce-energy.md step 2).
     if(getenv("DERP_BOUNCESAT")) {
         const size_t layer=(size_t)mapWidth*mapHeight;
-        struct Tally { size_t lit=0,top=0,knee=0; } lamps,bounce;
+        struct Tally { size_t lit=0,top=0,past=0,knee=0;uint8_t most=0; } lamps,bounce;
+        lamps.most=lightToByte(lightBytesTop);bounce.most=lightToByte(2,2);
         auto count=[](Tally &t,const uint8_t *rgb) {
             if(!(rgb[0]|rgb[1]|rgb[2]))return;
-            ++t.lit;t.top+=std::max({rgb[0],rgb[1],rgb[2]})==255;
-            t.knee+=(0.299f*rgb[0]+0.587f*rgb[1]+0.114f*rgb[2])/255.0f*2>0.625f;
+            uint8_t high=std::max({rgb[0],rgb[1],rgb[2]});
+            ++t.lit;t.top+=high>=t.most;t.past+=lightFromByte(high)>2;
+            t.knee+=lightBytesLuma(rgb)>0.625f;
         };
         for(size_t i=0;i<layer;++i)if(seamCells[i].own!=noSector)for(int ceiling=0;ceiling<2;++ceiling) {
             count(lamps,&flatLightCells[4*((size_t)(ceiling?ceilingLight:floorLight)*layer+i)]);
@@ -1180,8 +1291,22 @@ void bakeBounce() {
             }
         }
         auto pc=[](size_t n,size_t of) {return of?100.0*n/of:0.0;};
-        fprintf(stderr,"3D bounce saturation: lamp light lit %zu, at 2.0 %.2f%%, past the knee %.2f%%; bounce lit %zu, at 2.0 %.2f%%, past 0.625 %.2f%%.\n",
-                lamps.lit,pc(lamps.top,lamps.lit),pc(lamps.knee,lamps.lit),bounce.lit,pc(bounce.top,bounce.lit),pc(bounce.knee,bounce.lit));
+        fprintf(stderr,"3D bounce saturation: lamp light lit %zu, at its top (%.1f) %.2f%%, past 2.0 %.2f%%, past the knee %.2f%%; bounce lit %zu, at 2.0 %.2f%%, past 0.625 %.2f%%.\n",
+                lamps.lit,lightFromByte(lamps.most),pc(lamps.top,lamps.lit),pc(lamps.past,lamps.lit),pc(lamps.knee,lamps.lit),bounce.lit,pc(bounce.top,bounce.lit),pc(bounce.knee,bounce.lit));
+    }
+    // DERP_BOUNCEMEAN=1: the floors' mean bounce (luminance) outside, in rooms with lamp light on the
+    // floor and in rooms without: what surfaceReturn keeps a typical room at (PLAN-overcast.md step 2).
+    if(getenv("DERP_BOUNCEMEAN")) {
+        const size_t layer=(size_t)mapWidth*mapHeight;
+        double sum[3]={},count[3]={};
+        for(size_t i=0;i<layer;++i) {
+            int s=seamCells[i].own;
+            if(s==noSector)continue;
+            int kind=sectors[s].ceilingpic==skyflatnum||Rooms_Outside(s)?0:lightBytesLuma(&flatLightCells[4*((size_t)floorLight*layer+i)])>0.02f?1:2;
+            sum[kind]+=lightBytesLuma(&flatLightCells[4*((size_t)floorBounce*layer+i)]);++count[kind];
+        }
+        fprintf(stderr,"3D bounce mean: outside %.4f (%.0f cells), lamp-lit rooms %.4f (%.0f), unlit rooms %.4f (%.0f).\n",
+                count[0]?sum[0]/count[0]:0,count[0],count[1]?sum[1]/count[1]:0,count[1],count[2]?sum[2]/count[2]:0,count[2]);
     }
 #endif
     if(!restored)bakeCacheKeep(LoadStage::Bounce,(solve.lobes?1:0)|(flickers?2:0)|(levelCarry.empty()?0:4));
@@ -1216,12 +1341,15 @@ void reBounceMark(float x0,float y0,float x1,float y1) {
 // takes. Scaling a whole room by one share left its far end too dark for
 // good: the solve only reaches round the lamp.
 constexpr float dimRound=192;
+// A cell's lamp light, floor and ceiling, for litCells: in light (light_bytes.h), so the shares
+// dimBounce takes are of light; 0..64 (two texels at the curve's top) kept in 16 bits.
+static uint16_t litOf(const uint8_t *f,const uint8_t *c) {return (uint16_t)std::lround(std::min(lightBytesLuma(f)+lightBytesLuma(c),2*lightBytesMost)*1023);}
 std::vector<uint16_t> litCells() {
     const size_t layer=(size_t)mapWidth*mapHeight;
     std::vector<uint16_t> lit(flatLightCells.size()>=4*4*layer?layer:0);
     for(size_t i=0;i<lit.size();++i) {
         const uint8_t *f=flatCell(floorLight,i),*c=flatCell(ceilingLight,i);
-        lit[i]=(uint16_t)((77*(f[0]+c[0])+150*(f[1]+c[1])+29*(f[2]+c[2]))>>8);
+        lit[i]=litOf(f,c);
     }
     return lit;
 }
@@ -1241,7 +1369,7 @@ void litCellsAround(const int bounds[4],std::vector<uint16_t> &lit) {
     for(int y=reads[1];y<=reads[3];++y)for(int x=reads[0];x<=reads[2];++x) {
         size_t i=(size_t)y*mapWidth+x;
         const uint8_t *f=flatCell(floorLight,i),*c=flatCell(ceilingLight,i);
-        lit[i]=(uint16_t)((77*(f[0]+c[0])+150*(f[1]+c[1])+29*(f[2]+c[2]))>>8);
+        lit[i]=litOf(f,c);
     }
 }
 void dimBounce(const std::vector<uint16_t> &before,const int bounds[4]) {
@@ -1279,7 +1407,7 @@ void dimBounce(const std::vector<uint16_t> &before,const int bounds[4]) {
         if(keep>=0.995f)continue;
         for(FlatLayer of:{floorBounce,ceilingBounce}) {
             uint8_t *cell=flatCell(of,i);
-            for(int c=0;c<3;++c)cell[c]=(uint8_t)std::lround(cell[c]*keep);
+            scaleLightBytes(cell,keep);
         }
     }
     queueLightUpload(flatLightTexture,{{x0,y0+floorBounce*mapHeight,x1-x0+1,y1-y0+1},{x0,y0+ceilingBounce*mapHeight,x1-x0+1,y1-y0+1}},flatLightCells,mapWidth*4);
@@ -1297,7 +1425,7 @@ void dimBounce(const std::vector<uint16_t> &before,const int bounds[4]) {
             float keep=keepAt(cx,cy);
             if(keep>=0.995f)return;
             uint8_t *cell=&wallBakeCells[4*(i+atlasWidth)];
-            for(int c=0;c<3;++c)cell[c]=(uint8_t)std::lround(cell[c]*keep);
+            scaleLightBytes(cell,keep);
         });
         walls.push_back({strip.x+atlasWidth,strip.y,strip.width,strip.height});
     }

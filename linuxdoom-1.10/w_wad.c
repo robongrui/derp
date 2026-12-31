@@ -157,6 +157,58 @@ static boolean W_LumpNameFits (char *filename)
     return length <= 8;
 }
 
+// The lumps of each file that says it is an IWAD: [first, end).
+static int iwadrange[8][2];
+static int iwadranges;
+
+static int W_LumpInIwad (int lump)
+{
+    for (int i = 0; i < iwadranges; ++i)
+	if (lump >= iwadrange[i][0] && lump < iwadrange[i][1]) return 1;
+    return 0;
+}
+
+//
+// W_LumpIsStockArt
+// True when a lump is the IWAD's own: from the IWAD, or a PWAD's copy of an
+// IWAD lump of the same name, byte for byte (Back to Saturn X carries
+// copies of Doom II's patches). The renderer's guesses about artwork no
+// name list knows look only at a PWAD's own art.
+//
+int W_LumpIsStockArt (int lump)
+{
+    static signed char *known;
+    static int knownlumps;
+    if (lump < 0 || lump >= numlumps) return 0;
+    if (knownlumps != numlumps)
+    {
+	free (known);
+	known = calloc (numlumps, 1);
+	knownlumps = known ? numlumps : 0;
+	if (!known) return 0;
+    }
+    if (known[lump]) return known[lump] > 0;
+    int stock = W_LumpInIwad (lump);
+    for (int i = 0; !stock && i < iwadranges; ++i)
+	for (int j = iwadrange[i][0]; j < iwadrange[i][1] && !stock; ++j)
+	{
+	    if (strncasecmp (lumpinfo[j].name, lumpinfo[lump].name, 8)
+		|| lumpinfo[j].size != lumpinfo[lump].size) continue;
+	    int size = lumpinfo[lump].size;
+	    byte *a = malloc (size ? size : 1), *b = malloc (size ? size : 1);
+	    if (a && b)
+	    {
+		W_ReadLump (j, a);
+		W_ReadLump (lump, b);
+		stock = !memcmp (a, b, size);
+	    }
+	    free (a);
+	    free (b);
+	}
+    known[lump] = stock ? 1 : -1;
+    return stock;
+}
+
 void W_AddFile (char *filename)
 {
     wadinfo_t		header;
@@ -216,6 +268,11 @@ void W_AddFile (char *filename)
     {
 	// WAD file
 	read (handle, &header, sizeof(header));
+	if (!strncmp(header.identification,"IWAD",4) && iwadranges < 8)
+	{
+	    iwadrange[iwadranges][0] = startlump;
+	    iwadrange[iwadranges++][1] = startlump + LONG(header.numlumps);
+	}
 	if (strncmp(header.identification,"IWAD",4))
 	{
 	    // Homebrew levels?
@@ -630,7 +687,14 @@ W_CacheLumpNum
     else
     {
 	//printf ("cache hit on lump %i\n",lump);
-	Z_ChangeTag (lumpcache[lump],tag);
+	// Only ever toward more permanent (a lower tag). Vanilla took the caller's tag as it came,
+	// so a PU_CACHE look at a lump the game keeps PU_STATIC behind a raw pointer made it
+	// purgeable under that pointer: the F4 panel's small font reading STCFN left hu_font
+	// pointing at memory the zone later gave to other lumps, and the menus' text came out
+	// garbled, blank, or as a BTSX pinkie. Code that means to let a lump go says so with
+	// Z_ChangeTag, as Doom's own does.
+	if (tag < ((memblock_t *)((byte *)lumpcache[lump] - sizeof(memblock_t)))->tag)
+	    Z_ChangeTag (lumpcache[lump],tag);
     }
 	
     return lumpcache[lump];

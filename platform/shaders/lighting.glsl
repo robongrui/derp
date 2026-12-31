@@ -6,7 +6,16 @@ float lightFalloff(vec3 point,uint i) {
     vec3 delta=point-lights[i].position.xyz;
     float falloff=max(0.0,1.0-length(delta)/lights[i].position.w);
     if(falloff<=0.0) return 0.0;
-    if(lights[i].direction.w>0.0) {
+    if(lights[i].direction.w>1.0) {
+        // A square spot (a lighthouse's window, scene3d/lighthouse.cpp): w-1 is the tangent of its
+        // half-width, its edges level and plumb round the axis, softened at the rim.
+        vec3 axis=lights[i].direction.xyz;
+        float along=dot(delta,axis);
+        if(along<=0.0) return 0.0;
+        vec3 side=normalize(vec3(axis.y,-axis.x,0.0)+vec3(1e-6,0.0,0.0)),up=cross(side,axis);
+        float q=max(abs(dot(delta,side)),abs(dot(delta,up)))/(along*(lights[i].direction.w-1.0));
+        falloff*=1.0-smoothstep(0.85,1.0,q);
+    } else if(lights[i].direction.w>0.0) {
         float cosine=length(delta)>0.001?dot(normalize(delta),lights[i].direction.xyz):1.0;
         float cone=smoothstep(lights[i].direction.w,0.985,cosine);
         falloff*=cone;
@@ -174,6 +183,7 @@ float flashFacing(vec3 point,vec3 normal,uint i) {
 bool classicBeam(uint i) {return (uint(c.flashlightTint.w)&FEATURE_CLASSIC_FLASHLIGHT)!=0u&&lights[i].direction.w>0.0;}
 float beamSteps(float amount) {return floor(saturate(amount)*BEAM_STEPS+0.5)/BEAM_STEPS;}
 #include "height_fog.glsl"
+#include "weather_fog.glsl"
 float fogBeamIntegral(float distance,float radius) {
     float u=clamp(distance/max(radius,0.001),0.0,1.0);
     return radius*(u-u*u*u+0.5*u*u*u*u);
@@ -186,12 +196,32 @@ float weatherAir() {
     bool filled=c.weather.w==WEATHER_SNOW||c.weather.w==WEATHER_SAND||c.weather.w==WEATHER_ASH||c.weather.w==WEATHER_FIRESTORM;
     return filled?saturate(c.weather.x*1.25):0.0;
 }
+// Lit haze (scene.cpp: c.fog.z, while the fog has no falloff, c.fog.y 0): the air takes the light
+// where the point it hides stands, a pale grey in that light instead of fogHaze's fixed dark grey,
+// so a bright hall fades toward its own pale and a dark corridor toward black. It leans toward a
+// saturated sky as fogHaze does. light: the point's light, before what glows by itself.
+float litHaze() {return c.fog.y<=0.0?c.fog.z:0.0;}
+vec3 litHazeColor(vec3 light) {
+    vec3 hue=clamp(c.fx.yzw*2.0-1.0,0.0,1.0);
+    float saturation=max(hue.r,max(hue.g,hue.b))-min(hue.r,min(hue.g,hue.b));
+    return max(light,vec3(0))*mix(vec3(0.46,0.49,0.52),0.5*mix(vec3(1),hue,0.65),saturation);
+}
 uint fogLight(uint n) {return n==0u?fogA.y:n==1u?fogA.z:n==2u?fogA.w:fogB.x;}
-vec4 fogAlong(vec3 end) {
+// density: the air's along this view, between the rooms' (c.fog.x) and the open air's (c.air.x)
+// by how much of the way runs under the sky (world.frag, world/open_air.glsl).
+vec4 fogAlong(vec3 end,float density) {
     float distance=length(end-c.eye.xyz);
     if(c.materials.z<=0.0||c.effects.z!=0.0||distance<0.01) return vec4(0,0,0,1);
     vec3 ray=(end-c.eye.xyz)/distance;
-    float transmission=exp(-heightFogTau(c.eye.z,end.z,distance,c.fog.x,c.fog.y,c.fog.z));
+#ifdef NO_LAMP_FOG
+    // The sky pass: the air thins upward over the sky's distance, from the eye's own height,
+    // so the sky overhead stays clear and at the horizon meets a wall as far off. The air
+    // itself has no height (c.fog.y 0, scene.cpp); the devtools' old height fog keeps its own.
+    float transmission=exp(-(c.fog.y>0.0?heightFogTau(c.eye.z,end.z,distance,density,c.fog.y,c.fog.z)
+                                         :heightFogTau(c.eye.z,end.z,distance,density,0.012,c.eye.z)));
+#else
+    float transmission=exp(-heightFogTau(c.eye.z,end.z,distance,density,c.fog.y,c.fog.z));
+#endif
     distance=min(distance,2000.0); // Bound only the approximate light-glow work.
     vec3 glow=fogHaze(c.fx.yzw)*(1.0-transmission);
 #ifndef NO_LAMP_FOG   // the sky pass (sky.frag) takes the haze alone
@@ -220,8 +250,9 @@ vec4 fogAlong(vec3 end) {
             float amount=flashAtOpen(c.eye.xyz+ray*center,i);
             energy=amount*(far-near)*0.5;
         }
-        glow+=lights[i].color.rgb*energy*(0.00035*0.38)*exp(-heightFogTau(c.eye.z,c.eye.z+ray.z*center,center,c.fog.x,c.fog.y,c.fog.z));
+        glow+=lights[i].color.rgb*energy*(0.00035*0.38)*exp(-heightFogTau(c.eye.z,c.eye.z+ray.z*center,center,density,c.fog.y,c.fog.z));
     }
 #endif
     return vec4(glow,transmission);
 }
+vec4 fogAlong(vec3 end) {return fogAlong(end,c.fog.x);}

@@ -279,7 +279,7 @@ bool ragdollCard(const Ragdoll &doll,float fraction,float sink,const float *eye,
         static const byte *palette=nullptr,*colormap=nullptr;
         static byte rims[4];
         if(!palette) {
-            palette=(const byte*)W_CacheLumpName((char*)"PLAYPAL",PU_STATIC);colormap=(const byte*)W_CacheLumpName((char*)"COLORMAP",PU_STATIC);
+            palette=playpal();colormap=lightTables();   // copies: the zone moves cached lumps (lightTables)
             rims[0]=nearestColour(palette,30,4,4);rims[1]=nearestColour(palette,140,8,8);rims[2]=nearestColour(palette,196,56,48);rims[3]=nearestColour(palette,84,10,8);
         }
         static std::vector<CardQuad> quads;

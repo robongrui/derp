@@ -59,3 +59,9 @@ __pycache__/
 /barks/*.wad
 # The cries without words ship with the game (scripts/add_voices.py); the spoken lines don't.
 !/barks/derp-cries.wad
+
+# Local, never published: the bake cache the game writes beside itself, another
+# coding tool's config, and the voice pack's unsent draft letters
+/bake-cache/
+/.codex/
+/barks/DRAFT-*

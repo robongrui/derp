@@ -184,6 +184,7 @@ static void applyGameRules(const Settings &s) {
 void applySettings() {
     fitGame(settings);
     rebrickSwitched();
+    glowFinderSwitched();
     R_AcceleratedView=settings.accelerated?acceleratedView:nullptr;
     R_BeforeTic=settings.accelerated?beforeTic:nullptr;
     R_MuzzleFlash=settings.accelerated?muzzleFlash:nullptr;
@@ -241,11 +242,13 @@ void applySettings() {
     // Sky depth swings the sun round with the hour (sun.cpp's placeSun): part of the climate here.
     // The settings as picked, not climateNow: Random's roll changes only with the map, which bakes anew anyway.
     int phobos=Game_Phobos(),climate=settings.timeOfDay*1000+settings.temperature+100+settings.skyLayers*100000,weather=settings.weather*64+(settings.weather?settings.wind:0);
-    bool climateChanged=bakedClimate>=0&&bakedClimate!=climate;
-    if((bakedAuthored>=0&&bakedAuthored!=settings.authored)||(bakedPhobos>=0&&bakedPhobos!=phobos)||climateChanged||
-       (bakedWeather>=0&&bakedWeather!=weather)) {sunBaked=false;lightBakeKey=-1;bounceKey=-1;ambientKey=-1;flowKey=-1;}
-    // DERP mode brings its authored look (mapInfo): its sun and hour too.
-    if(climateChanged||(bakedAuthored>=0&&bakedAuthored!=settings.authored))weatherSunAgain();
+    bool climateChanged=bakedClimate>=0&&bakedClimate!=climate,weatherChanged=bakedWeather>=0&&bakedWeather!=weather;
+    if((bakedAuthored>=0&&bakedAuthored!=settings.authored)||(bakedPhobos>=0&&bakedPhobos!=phobos)||climateChanged||weatherChanged)
+        {sunBaked=false;lightBakeKey=-1;bounceKey=-1;ambientKey=-1;flowKey=-1;}
+    // DERP mode brings its authored look (mapInfo): its sun and hour too. The weather's cloud
+    // dims the sun, softens it and tints it (sun.cpp's placeSun: overcast): without placing it
+    // again, Fog then Clear re-baked the bounce in the fog's sun, unlike a fresh load.
+    if(climateChanged||weatherChanged||(bakedAuthored>=0&&bakedAuthored!=settings.authored))weatherSunAgain();
     bakedAuthored=settings.authored;bakedPhobos=phobos;bakedClimate=climate;bakedWeather=weather;
     // Quick bakes (Settings::fastBakes) re-bake the sky light and bounce.
     if(bakedFast>=0&&bakedFast!=settings.fastBakes) {bounceKey=-1;ambientKey=-1;}
@@ -254,10 +257,20 @@ void applySettings() {
     static int bakedLogic=-1;
     if(bakedLogic>=0&&bakedLogic!=settings.lightByLogic) {sunBaked=false;lightBakeKey=-1;bounceKey=-1;ambientKey=-1;}
     bakedLogic=settings.lightByLogic;
+    // Lamps reach far (bake_lights.cpp's setLampWindow): the lamps, and the bounce they feed; sunlit floors light
+    // rooms (bake_bounce.cpp's bounceSunGain): the bounce.
+    static int bakedReach=-1,bakedSunBounce=-1;
+    if(bakedReach>=0&&bakedReach!=settings.lampReachFar) {lightBakeKey=-1;bounceKey=-1;}
+    if(bakedSunBounce>=0&&bakedSunBounce!=settings.sunBounceStrong)bounceKey=-1;
+    bakedReach=settings.lampReachFar;bakedSunBounce=settings.sunBounceStrong;
     // Bumps in all baked light (Settings::bakedBumps): the lamps and bounce bake the HL2 basis.
     static int bakedBumps=-1;
     if(bakedBumps>=0&&bakedBumps!=settings.bakedBumps) {lightBakeKey=-1;bounceKey=-1;}
     bakedBumps=settings.bakedBumps;
+    // F4 Flowing water: the caustic map holds each water's current (caustics.cpp's causticFlow).
+    static int causticsFlow=-1;
+    if(causticsFlow>=0&&causticsFlow!=settings.waterFlow&&worldPending&&levelSerial==r_levelserial&&causticTexture)buildCaustics();
+    causticsFlow=settings.waterFlow;
 }
 static void pickGraphicsConfig() {
     int config=M_CheckParm((char*)"-graphics");
@@ -275,6 +288,8 @@ void sceneInit(SDL_Window *window) {
         settings.flashlightTintGain=std::clamp((float)atof(myargv[tintOption+1]),0.0f,2.0f);
     int fogOption=M_CheckParm((char*)"-fog");
     if(fogOption&&fogOption+1<myargc)settings.fog=atoi(myargv[fogOption+1])!=0;
+    int lipsOption=M_CheckParm((char*)"-waterlips");
+    if(lipsOption&&lipsOption+1<myargc)settings.waterfallLips=std::clamp(atoi(myargv[lipsOption+1]),0,8);
     int paletteOption=M_CheckParm((char*)"-palette");
     if(paletteOption&&paletteOption+1<myargc)settings.palette=atoi(myargv[paletteOption+1])!=0;
 }
@@ -294,7 +309,7 @@ void sceneShutdown() {
     lightBlockers.clear();flashes={};oldThings.clear();oldHeights.clear();
     batches.clear();shadowBatches.clear();decalBatches.clear();mirrorBatches.clear();particleVertices.clear();glowVertices.clear();
     mistVertices.clear();skyVertices.clear();shaftVertices.clear();heatVertices.clear();lampSheetVertices.clear();
-    imagesShutdown();skeletonsShutdown();mapShutdown();causticsShutdown();clearSurfaceLights();lightsShutdown();glassLightShutdown();exposureShutdown();spaceShutdown();skyLayersShutdown();skyLightShutdown();
+    imagesShutdown();skeletonsShutdown();mapShutdown();lighthousesShutdown();causticsShutdown();clearSurfaceLights();lightsShutdown();glassLightShutdown();exposureShutdown();spaceShutdown();skyLayersShutdown();skyLightShutdown();
     bakeAtlasShutdown();sunShutdown();lightBakeShutdown();clearStaticGrid();indirectShutdown();gpuTraceShutdown();
     impactsShutdown();explosionsShutdown();bloodShutdown();puddlesShutdown();splashesShutdown();bodyMotionShutdown();glassShutdown();shotLightsShutdown();
     weatherShutdown();wearShutdown();draftsShutdown();blownInShutdown();disturbancesShutdown();groundDentsShutdown();fogShutdown();waterIceShutdown();
@@ -310,11 +325,13 @@ static void startLevel() {
     Rooms_Build();   // what the level's spaces are (rooms.c), before anything reads them
     buildMap();
     weatherNewLevel(); // the sun's place and the wind, before anything bakes by them
-    buildCaustics();
     buildShore();
     layoutBake();
     findDoors();
     prepareFalls();
+    findWaterLips();
+    findWaterFlow();   // after the lips: it reads their movers and falls
+    buildCaustics();   // after the flow: its second layer holds the water's current and landings
     prepareRagdolls();
     prepareSkeletons();
     levelSerial=r_levelserial;
@@ -341,7 +358,7 @@ static void planStages(bool level) {
 // 0 DOOM's palette ramps (3, stone, for Game_MatteTexture), 1 ice
 // (iceFlat); with Game_SurfaceGloss, 2 a sprite (judged by colour alone),
 // else 3 + its game_surface; fabric (9) takes materialGloss's matte
-// default. Worn plates (wornPlate) add 16, metal (metalSurface) 32; metal
+// default; glazed tile (Game_GlazedTexture) is 10. Worn plates (wornPlate) add 16, metal (metalSurface) 32; metal
 // that is mostly blank plate (Image::blank) is brushed, 64, along v
 // (Image::brushedDown) another 128.
 static_assert(GAME_SURFACE_STONE==0&&GAME_SURFACE_METAL==1&&GAME_SURFACE_WOOD==2&&GAME_SURFACE_FLESH==3&&GAME_SURFACE_SOIL==4&&GAME_SURFACE_LIQUID==5&&GAME_SURFACE_FABRIC==6,
@@ -358,7 +375,7 @@ static float surfaceMaterial(int key,int pic,bool flat) {
     else if(flat)memcpy(name,lumpinfo[firstflat+pic].name,8);
     float material=2;
     if(!Game_SurfaceGloss())material=name[0]&&Game_MatteTexture(name,flat)?3+(float)GAME_SURFACE_STONE:0;
-    else if(key>=0)material=3+(float)Game_WallSurface(name);
+    else if(key>=0)material=Game_GlazedTexture(name,0)?10:3+(float)Game_WallSurface(name);
     else if(flat)material=3+(float)Game_FlatSurface(name);
     return known[key]=material;
 }
@@ -404,6 +421,8 @@ SurfaceBinding surfaceBinding(int key) {
     SurfaceBinding binding={&image,next,blend};
     binding.frameMean[3]=surfaceMaterial(key,pic,flat)+(settings.wornPlates&&wornPlate(key,pic,flat)?16:0)+
         (settings.metalShading&&settings.detail&&metalSurface(key,pic,flat)?32+(image.blank>=0.55f?64+(image.brushedDown?128:0):0):0);
+    // A wall of falling water foams at its foot (world.frag; waterfall_foam.cpp does the water below): 256.
+    if(key>=0&&settings.waterfallFoam&&binding.frameMean[3]==3+(float)GAME_SURFACE_LIQUID)binding.frameMean[3]+=256;
     float floor=flat?liquidDetailFloor(pic):0;
     if(floor>0) {
         // The frames' average at the crossfade, and the average over the
@@ -470,7 +489,7 @@ FrameView prepareFrame(int w,int h) {
     static unsigned profileSerial;
     if(profile.enabled) {profile.frame=I_Render3DFrameProfile{};profile.frame.serial=++profileSerial;pitch=0;}
     camera.projection[2]=1;camera.projection[3]=32768;
-    camera.effects[0]=settings.filter;camera.effects[1]=settings.retro;
+    camera.effects[0]=settings.filter;
     camera.texFilter[0]=settings.sharpSoftness;camera.texFilter[1]=settings.paletteMips&&settings.filter;
     // A carried torch's colormap (Game_Torch) becomes real light (lights.cpp).
     float torchFlame;
@@ -482,9 +501,8 @@ FrameView prepareFrame(int w,int h) {
         (settings.caustics&&settings.ceilingCaustics&&causticTexture?FEATURE_CEILING_CAUSTICS:0)|
         (settings.lightFlow&&settings.lightModel==0&&flowKey>=0&&flowKey==flowInputs()?FEATURE_LIGHT_FLOW:0)|
         (settings.bakedAO&&ambientKey>=0&&ambientKey==bakeThingsKey?FEATURE_BAKED_OCCLUSION:0)|
-        (settings.glossyScreens?FEATURE_GLOSSY_SCREENS:0)|(settings.causticsComputed?FEATURE_CAUSTICS_COMPUTED:0)|
-        (settings.causticsGrow?FEATURE_CAUSTICS_GROW:0)|(settings.causticsAngle?FEATURE_CAUSTICS_ANGLE:0)|
-        (settings.causticsSway?FEATURE_CAUSTICS_SWAY:0)|(settings.causticsSprites?FEATURE_CAUSTICS_SPRITES:0)|
+        (settings.glossyScreens?FEATURE_GLOSSY_SCREENS:0)|(settings.causticsAngle?FEATURE_CAUSTICS_ANGLE:0)|
+        (settings.causticsSprites?FEATURE_CAUSTICS_SPRITES:0)|
         (settings.causticsShots?FEATURE_CAUSTICS_SHOTS:0)|(settings.dampShores&&shoreTexture?FEATURE_DAMP_SHORES:0)|
         (settings.detail&&settings.variedHighlights?FEATURE_VARIED_HIGHLIGHTS:0)|
         (settings.windowLight&&bakedLightsActive?FEATURE_WINDOW_LIGHT:0)|
@@ -548,8 +566,11 @@ FrameView prepareFrame(int w,int h) {
         // bake.z: 1 bake-only lights (directions and flicker groups), -1
         // flicker groups only, for lamps that switch with their sector.
         bool directions=bakeDirected&&wallDirectionTexture&&flatDirectionTexture;
-        // bake.x: 2 with whole-level lighting.
-        camera.bake[0]=bakedLightsActive?(settings.lightModel==1?2.0f:1.0f):0.0f;
+        // bake.x: 2 with whole-level lighting; a quarter more when the light maps keep their rgb
+        // linear (DERP_LINEARLIGHT, light_bytes.h), which bake.glsl reads off the fraction.
+        camera.bake[0]=bakedLightsActive?(settings.lightModel==1?2.0f:1.0f)+(linearLightBytes()?0.25f:0.0f):0.0f;
+        // The light curve's g (light_curve.glsl), and 10 more with eye adaptation's longer shoulder (common.glsl's EYE_LONG_ON).
+        camera.skySpace[3]=(bakedLightsActive?lightCurveGamma():0.0f)+(eyeLongShoulder()?10.0f:0.0f);
         camera.bake[2]=directions?(bakeOnlyActive?1.0f:lampGroupCount>0?-1.0f:0.0f):0.0f;
         if(const mobj_t *viewer=players[displayplayer].mo) {
             float at[3]={units(viewer->x),units(viewer->y),0};
@@ -640,11 +661,53 @@ FrameView prepareFrame(int w,int h) {
                 }
             }
         }
-        // The air's fog thins under the open sky (to 0.35). By how much of the sky the ground
-        // under the player sees (the sky bake's share), eased over half a second: by whether
-        // his sector had a sky ceiling, one step under a porch's roof tripled it at once, and
-        // the yard he had just stood in went dull and flat before his eyes.
+        // The air's fog: one density for the whole map, by distance alone (PLAN-atmospheric-fog.md).
+        // It used to thicken with depth under the map's median floor and thin for the whole view
+        // when the player stood under the sky; in BTSX's and Hexen's tall maps both swung the
+        // fog between the rooms of one building ("mist pockets", over nukage too). No falloff
+        // (c.fog.y 0): the sky pass thins it upward on its own (lighting.glsl's fogAlong).
+        // c.fog.z, unused without a falloff: the lit haze (lighting.glsl), the air in the light where
+        // the point it hides stands instead of a fixed dark grey.
+        // Out under the sky half as thick, so the long views across the yards stay crisper than
+        // the rooms: by how much of each view runs through the open air, which the sky bake's
+        // share tells cell by cell where it has been baked (world/open_air.glsl). Not by where
+        // the player stands: that was the switch above.
+        // F4 Air (settings.air): Normal half the light gone in 2770 units in the rooms, 5550 out
+        // under the sky (twice that read as washed out in most of Doom's levels; Thick is it, and
+        // there it stood in for the lamps' glow in the air, lights.cpp's lampsInAir). Thin half
+        // of Normal, Clear none. Map's own: the map's DERPINFO air, as distances, else Normal.
         {
+            constexpr float ln2=0.6931472f;
+            float rooms=0.00025f,outside=0.000125f;
+            const derp_map &own=mapInfo();
+            if(settings.air==0&&own.airRooms>=0) {
+                rooms=own.airRooms>0?ln2/own.airRooms:0;outside=own.airOutside>0?ln2/own.airOutside:0;
+            } else {
+                float scale=settings.air==1?0.0f:settings.air==2?0.5f:settings.air==4?2.0f:1.0f;
+                rooms*=scale;outside*=scale;
+            }
+            camera.fog[0]=rooms;camera.fog[1]=0;camera.fog[2]=1;
+            camera.air[0]=outside;camera.air[2]=camera.air[3]=0;
+        }
+        camera.air[1]=(settings.skyLight||settings.bakedAO)&&ambientKey==bakeThingsKey&&!flatLightCells.empty()?1.0f:0.0f;
+        // Out under the sky the air takes the sky's horizon colour (c.air.z; world.frag), in every
+        // game. The game's haze (Game_Sun: Heretic's 1, Doom's 0) thickens that open air instead of
+        // laying a haze of its own over it (camera.haze[3] below): the two had stacked.
+        bool horizonAir=true;
+#ifdef DOOM_DEVTOOLS
+        // DERP_HORIZONAIR=0: the open air in its own light, the game's haze on its own, to compare.
+        if(const char *v=getenv("DERP_HORIZONAIR"))horizonAir=atoi(v)!=0;
+#endif
+        camera.air[2]=horizonAir?1.0f:0.0f;
+        if(horizonAir)camera.air[0]*=1+game.haze;
+#ifdef DOOM_DEVTOOLS
+        // DERP_FOGDENSITY=<per unit>: the rooms' air. DERP_FOGOUTSIDE=<per unit>: the open air's.
+        // DERP_LITHAZE=0: the dark grey haze again. DERP_HEIGHTFOG=1: the old height fog (median
+        // floor, falloff 0.012, thinned by the sky over the player), to compare.
+        if(const char *density=getenv("DERP_FOGDENSITY"))camera.fog[0]=(float)atof(density);
+        if(const char *outside=getenv("DERP_FOGOUTSIDE"))camera.air[0]=(float)atof(outside);
+        if(const char *lit=getenv("DERP_LITHAZE"))camera.fog[2]=(float)atof(lit);
+        if(const char *old=getenv("DERP_HEIGHTFOG");old&&atoi(old)) {
             static float openAir=-1;static unsigned airSerial=~0u;static uint64_t airTime=0;
             const sector_t *own=player->mo->subsector->sector;
             float open=own->ceilingpic==skyflatnum?1.0f:0.0f;
@@ -659,12 +722,9 @@ FrameView prepareFrame(int w,int h) {
             else openAir+=(open-openAir)*(1-std::exp(-std::min((now-airTime)/1e9f,0.25f)/0.5f));
             airTime=now;
             camera.fog[0]=0.00045f*(1-0.65f*openAir);
+            camera.fog[1]=0.012f;camera.fog[2]=fogReferenceHeight;camera.air[0]=camera.fog[0];
         }
-#ifdef DOOM_DEVTOOLS
-        // DERP_FOGOUT=0|1: the fog as if the player stood under a roof (0) or under the sky (1), to see what that switch does.
-        if(const char *held=getenv("DERP_FOGOUT"))camera.fog[0]=0.00045f*(atoi(held)?0.35f:1.0f);
 #endif
-        camera.fog[1]=0.012f;camera.fog[2]=fogReferenceHeight;
         camera.fog[3]=levelSeconds(fraction);
         // DERPINFO farfog: Turok's distance fog (world.frag), and the backdrop in its colour (sky.frag).
         const derp_map &info=mapInfo();
@@ -711,6 +771,10 @@ FrameView prepareFrame(int w,int h) {
         camera.phobos[2]=visorFrost();
         camera.phobos[3]=daylightScale();
         renderFraction=fraction;
+        // Under the sea (Game_UnderSea, Heretic's E3): x on, y the level's clock a tic at a time
+        // (seconds; the sea moves at 35 Hz), z the surface's height over the dome (in its radii),
+        // w the caustics' strength on what the light through the water reaches (world.frag).
+        camera.sea[0]=Game_UnderSea()?1.0f:0.0f;camera.sea[1]=leveltime/35.0f;camera.sea[2]=1.6f;camera.sea[3]=1.0f;
         // Caustics follow the liquid's frame and crossfade like its floor (surfaceBinding).
         if(!causticFrames.empty()&&causticSpeed>0&&leveltime>0) {
             auto at=std::find(causticFrames.begin(),causticFrames.end(),flattranslation[causticFrames[0]]);
@@ -742,9 +806,11 @@ FrameView prepareFrame(int w,int h) {
         static std::array<float,3> horizon;
         if(skytexture!=tintedSky){skyTint=skyColor();horizon=skyHorizon();tintedSky=skytexture;}
         for(int c=0;c<3;++c)camera.fx[1+c]=skyTint[c];
-        // Outdoor haze in the sky's horizon color (Game_Sun), with the fog.
+        // The sky's horizon colour, for the open air (c.air.z) and the weather's palls over it. The
+        // game's own outdoor haze (Game_Sun) only when the open air keeps its own light: else it
+        // thickens the open air instead (above). Snow, sand and ash raise it again below.
         for(int c=0;c<3;++c)camera.haze[c]=horizon[c]*camera.mood[0]*camera.mood[1+c];
-        camera.haze[3]=settings.fog?game.haze:0;
+        camera.haze[3]=settings.fog&&!horizonAir?game.haze:0;
         skyLayersUniforms(camera);   // the sky's ridges and mist by distance (sky_layers.cpp)
         climateUniforms(camera);   // the heat's glare and warm haze, the cold's frost (climate.cpp)
         ashHazeUniforms(camera);   // the ash's pall over the far open ground (ash.cpp)
@@ -757,7 +823,7 @@ FrameView prepareFrame(int w,int h) {
         // beam_air.cpp's beamUniforms), in the colour the hazes above leave.
         camera.climate[2]=whiteoutNow();
         beamUniforms(camera);      // the flashlight's beam in the weather (beam_air.cpp)
-        timed(Stat::Mist,[&]{buildMist(camera);buildShafts(camera);});
+        timed(Stat::Mist,[&]{buildMist(camera);buildShafts(camera);lighthouseRibbons(camera);});
         timed(Stat::Liquids,[&]{buildRings(camera);});
         updateExposure(camera);
         updateFlashlightTint(camera);
@@ -781,6 +847,11 @@ FrameView prepareFrame(int w,int h) {
     view.uiX=uiX;view.uiY=uiY;view.uiWidth=uiWidth;view.uiHeight=uiHeight;view.bar=layout.bar;
     muzzleFireFrame(uiX,uiY,uiWidth,uiHeight,worldX,worldY,worldW,worldH);   // where the weapon layer and the view lie, for the fire on its barrel (muzzle_fire.cpp)
     view.worldX=worldX;view.worldY=worldY;view.worldW=worldW;view.worldH=worldH;
+    // The weapon is laid in the frame but drawn across the view where the view is wider (widescreen),
+    // so frames drawn past the 4:3 edges show; a bordered view keeps it to the frame.
+    bool wideWeapon=worldW>uiWidth;
+    view.weaponX=wideWeapon?worldX:uiX;view.weaponW=wideWeapon?worldW:uiWidth;
+    weaponLayerFrame(uiX,uiWidth,view.weaponX,view.weaponW);
     frameAfterLoadDone();
     return view;
 }

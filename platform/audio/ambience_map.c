@@ -13,6 +13,7 @@
 #include "w_wad.h"
 #include "../game_profile.h"
 #include "../game_materials.h"
+#include "wall_glow.h"
 #include "ambience_spots.h"
 #include "frozen.h"
 #include "map.h"
@@ -88,6 +89,7 @@ static spot_t *add(int kind, float x, float y, float z, float size, int sector)
    game's names say which (game_materials.h). */
 static int flat_kind(const char *name, int ceiling) { return Game_AmbientFlat(name, ceiling); }
 static int wall_kind(const char *name) { return Game_AmbientWall(name); }
+int (*Ambience_WallGlows)(int texture);
 
 static void flat_name(int pic, char name[9])
 {
@@ -138,6 +140,7 @@ static void wall(int texture, const line_t *line, float bottom, float top, int s
     R_TextureName(texture, name);
     int kind = wall_kind(name);
     if (kind < 0) return;
+    if ((kind == AMBIENT_COMPUTER || kind == AMBIENT_CRT) && Ambience_WallGlows && !Ambience_WallGlows(texture)) return;
     float ax = units(line->v1->x), ay = units(line->v1->y), dx = units(line->v2->x) - ax, dy = units(line->v2->y) - ay;
     float length = hypotf(dx, dy);
     int pieces = (int)ceilf(length / 64);

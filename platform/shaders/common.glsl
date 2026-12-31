@@ -54,7 +54,7 @@ struct LightBlocker { vec4 line,opening; };
 #define WEATHER_FOG 6.0
 #define WEATHER_DRY_ICE 7.0
 #define WEATHER_FIRESTORM 8.0
-#define CAMERA_BLOCK { vec4 eye,right,forward,up,projection,effects,materials,flashlightTint,fog,map,water,sun,bake,fx,fx2,texFilter,outdoor,haze,mood,weather,phobos,weatherTint,fallColor,settleColor,bank,bankColor,climate,beam,beamAim,beamLight,farFog,farFogRange; vec4 flicker[4]; vec4 clearing[8]; vec4 rush; vec4 eyes; vec4 skyLayers; vec4 skyShape; vec4 skyExtent; vec4 skyWind; vec4 skyCloud; vec4 skyState; vec4 shadowSkip; }
+#define CAMERA_BLOCK { vec4 eye,right,forward,up,projection,effects,materials,flashlightTint,fog,map,water,sun,bake,fx,fx2,texFilter,outdoor,haze,mood,weather,phobos,weatherTint,fallColor,settleColor,bank,bankColor,climate,beam,beamAim,beamLight,farFog,farFogRange; vec4 flicker[4]; vec4 clearing[8]; vec4 rush; vec4 eyes; vec4 skyLayers; vec4 skyShape; vec4 skyExtent; vec4 skyWind; vec4 skyCloud; vec4 skyState; vec4 shadowSkip; vec4 skyRows; vec4 skyPlanet[6]; vec4 skySpace; vec4 sea; vec4 air; vec4 skyRidge[4]; }
 // flashRollsOff: the lights whose added light rolls off on bright texels, a bit each (FlashSet in scene3d.h).
 // (Two uints, not a uvec2: std140 would align that to 8 and move it off the C++ layout.)
 #define FLASH_BLOCK { uint flashCount,flashRollsOff0,flashRollsOff1,flashReserved; Flash lights[63]; }
@@ -101,13 +101,29 @@ float saturate(float x) {return clamp(x,0.0,1.0);}
 // blue with the artwork gone from it.
 // overWhite (HDR in the scene): what burns out goes on rising past white, half as fast, for
 // the display's headroom (present.frag eases it in); below white the curve is the same.
-vec3 toneCurve(vec3 color,float day,bool overWhite) {
+// longer (EYE_LONGER, 0..1): with eye adaptation, an eye opened up for the dark takes the bright
+// end on a longer shoulder: the same up to 0.6, then reaching white only at six times white, so
+// the yard through a dark room's door keeps its walls, its floor's gradient and its sky's shape
+// while it still glares (PLAN-light-range.md step 6). Out in the light (exposure 1 or less) the
+// shoulder is today's, so yards and skies stay as they were. scene3d/exposure.cpp's
+// shownToneCurve is its twin for the meter.
+vec3 toneCurve(vec3 color,float day,bool overWhite,float longer) {
     if(day<=1.0) return color;
     float peak=max(color.r,max(color.g,color.b));
     color=mix(color,vec3(peak),saturate((peak-1.0)*0.2));
     vec3 curved=min(color,vec3(0.7))+0.3*(1.0-exp(-max(color-0.7,0.0)/0.3));
+    if(longer>0.0) {
+        const float knee=0.6,span=(6.0-knee)/(1.0-knee);
+        vec3 u=max(color-knee,vec3(0.0))/(1.0-knee);
+        curved=mix(curved,min(color,vec3(knee))+(1.0-knee)*min(u*(1.0+u/(span*span))/(1.0+u),vec3(1.0)),longer);
+    }
     return overWhite?curved+0.5*max(color-1.0,0.0):curved;
 }
+// How far the shoulder is lengthened (toneCurve's longer): only with eye adaptation's new shoulder
+// (c.skySpace.w 10 and up, scene.cpp; DERP_OLDEYE leaves it off), and by how far the eye has opened:
+// none at exposure 1 and below, in full from 1.5. Read where the camera block is declared.
+#define EYE_LONG_ON (c.skySpace.w>=9.5)
+#define EYE_LONGER (EYE_LONG_ON?saturate((c.fx.x-1.0)/0.5):0.0)
 vec3 saturate(vec3 x) {return clamp(x,vec3(0.0),vec3(1.0));}
 // GLSL leaves % undefined for negative operands.
 ivec2 wrapTexel(ivec2 p,ivec2 size) {return p-size*ivec2(floor(vec2(p)/vec2(size)));}

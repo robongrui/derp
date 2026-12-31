@@ -65,9 +65,11 @@ int lightBakeInputs() {return (settings.emissive?1:0)|(settings.bakeOnlyLights||
 static bool poolSurface(int sector,bool ceiling) {
     int pic=ceiling?sectors[sector].ceilingpic:sectors[sector].floorpic;
     if(pic==skyflatnum)return false;
-    int lump=firstflat+flattranslation[pic],grey=0,glow=8;
+    // By the sector's own flat, not the animation frame it shows now: a pool stays one whatever
+    // tic the lamps are baked at.
+    int lump=firstflat+pic,grey=0,glow=8;
     bool frozen=!ceiling&&frozenLook(sector,grey,glow);
-    const Image &image=frozen?frozenFlat(firstflat+pic,grey,glow):sectorFlatImage(sector,ceiling);   // frozen (Phobos): its glow dying
+    const Image &image=frozen?frozenFlat(firstflat+pic,grey,glow):litPaint(sector,ceiling)?litPaintFlat(lump):lumpImage(lump,true);   // frozen (Phobos): its glow dying
     if(image.emissionWeight<=0)return false;
     char name[9];memcpy(name,lumpinfo[lump].name,8);name[8]=0;
     int kind=Game_GlowKind(name,1);
@@ -87,7 +89,11 @@ static float dayWeak(float x,float y) {
     if(settings.lightModel!=1)return 1;
     const sector_t *sector=R_PointInSubsector((fixed_t)(x*FRACUNIT),(fixed_t)(y*FRACUNIT))->sector;
     if(sector->ceilingpic!=skyflatnum)return 1;
-    return 1/(1+3*std::clamp(lighting(sector),0.0f,1.0f));
+    // By the sector's steady level (the top of its swing, as the room fill takes it), not its
+    // level this tic: under a glowing sky (Heretic's E1M1) a re-bake after F4 laid the outdoor
+    // torches weaker or stronger than a fresh load did.
+    float level=std::clamp(lampPeakLevel(int(sector-sectors))/255.0f*levelMood().outdoor,0.12f,1.0f);
+    return 1/(1+3*level);
 }
 static void buildPoolAreas() {
     bakeAreas.clear();
@@ -124,7 +130,24 @@ static void buildPoolAreas() {
             area.clearance=std::min(area.clearance,std::clamp(bakeMap.sectors[i].ceiling-bakeMap.sectors[i].floor-2,0.0f,48.0f));
             int grey=0,glow=8,pic=ceiling?sectors[i].ceilingpic:sectors[i].floorpic;
             bool frozen=!ceiling&&frozenLook(i,grey,glow);
-            const Image &image=frozen?frozenFlat(firstflat+pic,grey,glow):sectorFlatImage(i,ceiling);
+            // The glow over the flat's whole animation, not the frame it shows at the bake's tic:
+            // NUKAGE1 to 3 glow unlike each other, so a re-bake later in the level (after F4) laid
+            // other pools than a fresh load did.
+            std::array<float,3> glowColor={};float glowWeight=0;
+            if(frozen) {const Image &image=frozenFlat(firstflat+pic,grey,glow);glowColor=image.emissionColor;glowWeight=image.emissionWeight;}
+            else {
+                bool painted=litPaint(i,ceiling);int frames=0;
+                for(int at=pic,n=0;n<64;++n) {
+                    const Image &image=painted?litPaintFlat(firstflat+at):lumpImage(firstflat+at,true);
+                    for(int c=0;c<3;++c)glowColor[c]+=image.emissionColor[c];
+                    glowWeight+=image.emissionWeight;++frames;
+                    int following;
+                    if(P_PicAnimationNext(false,at,&following)<=0||following==pic)break;
+                    at=following;
+                }
+                for(float &c:glowColor)c/=frames;
+                glowWeight/=frames;
+            }
             for(int leaf:sectorFloors[i]) {
                 const auto &poly=floors[leaf];if(poly.size()<3)continue;
                 std::vector<std::array<float,2>> piece;float twice=0;
@@ -135,8 +158,8 @@ static void buildPoolAreas() {
                     area.high[0]=std::max(area.high[0],p.x);area.high[1]=std::max(area.high[1],p.y);
                 }
                 float size=std::fabs(twice)*0.5f;
-                for(int c=0;c<3;++c)area.color[c]+=image.emissionColor[c]*size;
-                surface[index]+=size;weight[index]+=image.emissionWeight*size;
+                for(int c=0;c<3;++c)area.color[c]+=glowColor[c]*size;
+                surface[index]+=size;weight[index]+=glowWeight*size;
                 area.pieces.push_back(std::move(piece));
             }
         }
@@ -295,9 +318,9 @@ static void gatherStatic(const BakeMap &map,int sector,float x,float y,float z,c
     for(int c=0;c<3;++c) {sum[c]+=window[c];towards[c]+=windowTowards[c]*scale;}
     total+=windowTotal*scale;
     // In Doom's 32 light steps; whole-level lighting keeps every step a byte holds: far from the
-    // lamps its light is faint, and 32 steps drew it in rings.
-    if(settings.lightModel==1)for(int c=0;c<3;++c)out[c]=(uint8_t)std::min(255L,std::lround(sum[c]*0.5f*255));
-    else for(int c=0;c<3;++c)out[c]=(uint8_t)std::min(255L,std::lround(std::round(sum[c]*32)/32*0.5f*255));
+    // lamps its light is faint, and 32 steps drew it in rings. Stored on the curve (light_bytes.h).
+    if(settings.lightModel==1)lightToBytes(sum,out);
+    else for(int c=0;c<3;++c)out[c]=lightToByte(std::round(sum[c]*32)/32);
     if(direction)encodeDirection(normal,towards,total,groups,sheen,direction);
     if(kept)keepLampLobes(*kept,lobes);
 }
@@ -402,8 +425,8 @@ static void classifyLampSectors() {
             unsigned packed=flatDirectionCells[4*i+3],group=packed>>4;
             if(group>0&&(int)group<=lampGroupCount)steady=1-(packed&15)/15.0f;
         }
-        least[s]=std::min(least[s],std::max({cell[0],cell[1],cell[2]})/255.0f*2*steady);
-        float rgb[3]={cell[0]/255.0f*2*steady,cell[1]/255.0f*2*steady,cell[2]/255.0f*2*steady};
+        least[s]=std::min(least[s],lightFromByte(std::max({cell[0],cell[1],cell[2]}))*steady);
+        float rgb[3];lightFromBytes(cell,rgb);for(float &c:rgb)c*=steady;
         shown[s]+=bakeLuminance(rgb);++cells[s];
     }
     bool dim=settings.dimLitRooms;
@@ -482,6 +505,8 @@ std::array<float,3> skyColor() {
     double peak=std::max({sum[0],sum[1],sum[2],1e-9});
     std::array<float,3> tint;
     for(int c=0;c<3;++c)tint[c]=(float)(0.5+0.5*sum[c]/peak);
+    // (Under BTSX's eclipse the light stays the sky's own orange: a cold blue-grey there read as
+    // another place than the sky above it. sky_planet.cpp darkens it instead, climate.cpp.)
     return tint;
 }
 // The colour the sky lights the level in: the sky's colour as it is drawn,
@@ -520,7 +545,8 @@ std::array<float,3> skyHorizon() {
         for(int c=0;c<3;++c)sum[c]+=palette[sky.pixels[2*i]*3+c]/255.0;
         ++count;
     }
-    return {(float)(count?sum[0]/count:0.5),(float)(count?sum[1]/count:0.5),(float)(count?sum[2]/count:0.5)};
+    std::array<float,3> out={(float)(count?sum[0]/count:0.5),(float)(count?sum[1]/count:0.5),(float)(count?sum[2]/count:0.5)};
+    return out;
 }
 // Window light: every opening from an indoor sector into a sky sector
 // (windows, doorways, the rim of a hole in the ceiling) is a soft lamp facing
@@ -774,11 +800,24 @@ bool lampGroupSector(int sector) {return sector>=0&&sector<(int)lampGroupOf.size
 // unflickered, with the sector heights in bakeMap. Values step by 1/32, like the
 // 32 light rows of COLORMAP. Bake-only lights also light liquid pools as
 // areas and record each texel's light direction and flicker group.
+// Whole-level lighting's lamp window and faint cut (baked_lighting.h, PLAN-light-range.md step 3),
+// by F4 "Lamps reach far" (settings.lampReachFar). On, the cut is 1/2048: the light bake within about
+// a quarter of the old window's time on Doom E1M1 and E1M6. DERP_LAMPCUT=n (dev tools): a cut of
+// 1/n either way, to measure; in the bake cache's key (bake_cache.cpp).
+static void setLampWindow() {
+    bakeLampsFar=settings.lampReachFar!=0;bakeWholeCut=bakeLampsFar?1/2048.0f:1/512.0f;
+#ifdef DOOM_DEVTOOLS
+    if(const char *n=getenv("DERP_LAMPCUT");n&&atof(n)>=1)bakeWholeCut=1/(float)atof(n);
+#endif
+}
 void bakeLights() {
     loadingStage(LoadStage::Lights);
     finishRelight();
     lightBakeKey=lightBakeInputs();++lightBakeSerial;
-    bakeTailShare=settings.lampTail;
+    bakeTailShare=settings.lampTail;setLampWindow();
+    // The most a lamp-light texel keeps (light_bytes.h): whole-level lighting the curve's 32, past 2
+    // where a lamp stands close to a wall; Classic 2 as ever, which its headroom shoulder was made for.
+    lightBytesTop=settings.lightModel==1?lightBytesMost:2.0f;
     bool only=lightBakeKey&2;
     if(flatLightCells.empty())return;
     uint64_t start=SDL_GetTicksNS();
@@ -795,7 +834,7 @@ void bakeLights() {
     findGlassWindows();
     for(int i=0;i<numsectors;++i)for(mobj_t *thing=sectors[i].thinglist;thing;thing=thing->snext)
         if(decorationLight(*thing)) {
-            sources.push_back(decorationSource(*thing));sources.back().tail=lampTailOf();
+            sources.push_back(decorationSource(*thing,true));sources.back().tail=lampTailOf();
             sources.back().strength*=dayWeak(sources.back().x,sources.back().y);
             sourceGroups.push_back((uint8_t)flickerGroup(*thing));
         }

@@ -21,7 +21,8 @@ layout(local_size_x=64) in;
 // job: x the first item, y how many, z flags (1 directions, 2 lobes) and the mode << 4
 // (0 the whole light, 1 a moved door's change, 2 changed lamps' change), w words out an item.
 // more: x where the door's boxes start in the light words (four floats each), y how many,
-// z the changed lamps (in the lights' part, each as it was and then as it is).
+// z the changed lamps (in the lights' part, each as it was and then as it is), w whole-level lighting's
+// faint cut's bits (bakeWholeCut). job.z 256: lamps reach far (bakeLampsFar): the eased window.
 // grid: the bake grid's origin, cell, width; size: its height, the points (lights before the
 // pools), the first window light, bakeTailShare's bits.
 // parts: where the lights (20 words), tiles (3), pools (20), pieces (2), corners (2), pool
@@ -60,6 +61,13 @@ float postShare(float rise) {
 // Light words a light: x, y, z, radius, strength, directionality, r, g, b, extent, nx, ny,
 // beam, tail, post, first tile, tiles, group, flags (1 window, 2 in a shut door), -.
 // point: the lamp as one point, its tiles left out (gatherChanged far from it).
+// bakeFaintCut and bakeWholeWindow (platform/baked_lighting.h).
+float faintCut(bool whole) {return whole?uintBitsToFloat(more.w):1.0/512.0;}
+float wholeWindow(float distance,float reach) {
+    if((job.z&256u)==0u) {float far=1.0-distance/reach;return far*far;}
+    float t=clamp((distance-0.75*reach)/(0.25*reach),0.0,1.0);
+    return 1.0-t*t*(3.0-2.0*t);
+}
 float addBakedLight(uint n,int sector,vec3 p,vec3 normal,inout vec3 out3,out vec3 direction,bool point) {
     uint l=parts.x+n*20u;
     vec3 at=vec3(lf(l),lf(l+1u),lf(l+2u));
@@ -74,8 +82,8 @@ float addBakedLight(uint n,int sector,vec3 p,vec3 normal,inout vec3 out3,out vec
     if(distance>=reach)return 0.0;
     float falloff=max(0.0,1.0-distance/radius),amount=strength*falloff*falloff*(3.0-2.0*falloff);
     if(tail<0.0) {
-        float q=distance/(radius*0.375),far=1.0-distance/reach;
-        amount=strength*1.4/(1.0+q*q)*far*far;
+        float q=distance/(radius*0.375);
+        amount=strength*1.4/(1.0+q*q)*wholeWindow(distance,reach);
     } else if(tail>1.0) {
         float near=radius/max(distance,radius*0.5),far=1.0-distance/reach;
         amount=max(amount,strength*uintBitsToFloat(size.w)*near*near*far*far);
@@ -90,7 +98,7 @@ float addBakedLight(uint n,int sector,vec3 p,vec3 normal,inout vec3 out3,out vec
     if(distance>0.001) {
         d/=distance;
         facing=1.0+nearDirectionality(directionality,distance)*(max(0.0,dot(normal,d))-1.0);
-        if(amount*facing<1.0/512.0)return 0.0;
+        if(amount*facing<faintCut(tail<0.0))return 0.0;
         // Stop just short of the light so its own surface never blocks it.
         if(tileCount>1&&extent<=0.0) {
             int open=0;
@@ -177,7 +185,7 @@ float addBakedArea(uint index,int sector,vec3 p,vec3 normal,inout vec3 out3,out 
                 d/=distance;
                 facing=1.0+directionality*(max(0.0,dot(normal,d))-1.0);
             } else d=vec3(0.0,0.0,ceiling?-1.0:1.0);
-            if(amount*facing<1.0/512.0)return 0.0;
+            if(amount*facing<faintCut(true))return 0.0;
             float tz=z+(ceiling?-1.0:1.0)*max(clearance,8.0);
             int open=0;
             for(int k=0;k<sampleCount;++k) {
@@ -198,7 +206,7 @@ float addBakedArea(uint index,int sector,vec3 p,vec3 normal,inout vec3 out3,out 
         if(distance>0.001) {
             d/=distance;
             facing=1.0+directionality*(max(0.0,dot(normal,d))-1.0);
-            if(amount*facing<1.0/512.0)continue;
+            if(amount*facing<faintCut(false))continue;
             float tz=z+(ceiling?-1.0:1.0)*max(clearance,8.0);
             precise vec3 v=vec3(tx-p.x,ty-p.y,tz-p.z);
             precise float length=sqrt(v.x*v.x+v.y*v.y+v.z*v.z);

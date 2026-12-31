@@ -42,6 +42,10 @@ patches. A patch inside the WAD is applied automatically, and a `.deh` or
 MBF21, GZDoom or other extended engines are not supported. SIGIL loaded on
 The Ultimate DOOM plays as episode 5.
 
+A conversion that puts its own pictures under DOOM's texture names may look
+weird, because DERP reads lights and materials from those names. The launcher
+asks before it plays one.
+
 In the game, press **Esc**, choose **New Game**, an episode and a difficulty.
 
 ## Controls
@@ -67,6 +71,7 @@ In the game, press **Esc**, choose **New Game**, an episode and a difficulty.
 | Quicksave, quickload | F6, F9 |
 | Settings | F4 |
 | Screenshot | F7 |
+| Keep this weather on this map, map's weather back | ; and ' (the two keys right of L) |
 | Show FPS, step through | The key left of 1 |
 | Fullscreen | F11 |
 | Cheat menu (fly, no monsters, map warp) | F5 |
@@ -80,7 +85,8 @@ status bar, and the shootslide works whatever the setting is. On keyboards with
 media keys, hold **Fn** for the F keys.
 
 Every action can take two keys or mouse buttons and one gamepad button under
-**F4 → Controls → Bindings**. Mouse buttons 4 and 5 and the wheel can be bound,
+**F4 → Controls → Bindings**. In Heretic the two weather keys start unbound;
+give them keys there. Mouse buttons 4 and 5 and the wheel can be bound,
 and a wheel notch can pick a weapon slot. Sound volume and mouse sensitivity
 are under **Options** in the game menu.
 

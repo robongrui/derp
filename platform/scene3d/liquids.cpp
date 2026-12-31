@@ -198,7 +198,7 @@ float liquidLight(int sector,Image &flat,float x,float y,float z,const Uniforms 
 // Water's foam: its flat's colors lifted toward white, a paler blue that
 // keeps the hue. Only as pale as the light it stands in: dimly lit, a pale
 // blue falls on the palette's greys, so in the dark it stays the water's blue.
-static std::array<float,3> foam(std::array<float,3> color,float lift,float light) {
+std::array<float,3> foam(std::array<float,3> color,float lift,float light) {
     lift*=std::clamp(light,0.0f,1.0f);
     for(float &c:color)c+=(1-c)*lift;
     return color;
@@ -211,7 +211,7 @@ static std::array<float,3> foam(std::array<float,3> color,float lift,float light
 // brighter while fresh and falling off quickly (squared) as it ages, and
 // more the light's color than the liquid's. fresh (0-1) sets the step in
 // quarters: a new crest doubles the surface, an old one fades out.
-static std::array<float,3> crestOf(int sector,float fresh) {
+std::array<float,3> crestOf(int sector,float fresh) {
     const auto &color=sectorMist[sector].color;
     float peak=std::max({color[0],color[1],color[2],0.01f});
     float step=std::round(std::clamp(fresh,0.0f,1.0f)*4)/4,lift=1.0f*step*step;
@@ -340,7 +340,7 @@ static void buildPlunges(const Uniforms &camera) {
 // at least nearest in front of the eye and within the sides of the view,
 // widened by margin map units plus two Doom pixels. Both are linear along
 // the line, so each bound clips it once. False when none of it shows.
-static bool clipToView(const Uniforms &camera,float x,float y,float z,float tx,float ty,float nearest,float margin,float &lo,float &hi) {
+bool clipToView(const Uniforms &camera,float x,float y,float z,float tx,float ty,float nearest,float margin,float &lo,float &hi) {
     float d[3]={x-camera.eye[0],y-camera.eye[1],z-camera.eye[2]};
     float f0=d[0]*camera.forward[0]+d[1]*camera.forward[1]+d[2]*camera.forward[2],fd=tx*camera.forward[0]+ty*camera.forward[1];
     float g0=d[0]*camera.right[0]+d[1]*camera.right[1]+d[2]*camera.right[2],gd=tx*camera.right[0]+ty*camera.right[1];
@@ -385,6 +385,7 @@ static void buildShoreRipples(const Uniforms &camera) {
     float now=std::floor(gameSeconds()*TICRATE/frameTics)*frameTics/TICRATE;
     float perPixel=1/(100*camera.projection[1]);   // map units per Doom pixel at depth 1
     for(const ShoreEdge &edge:shoreEdges) {
+        if(edge.fall&&settings.waterfallFoam)continue;   // a waterfall's foot foams instead (waterfall_foam.cpp)
         // Near enough to show, and some of it within reach of the view: its
         // crests and their rounded ends lie up to 23 units off it, any way.
         float ex=edge.bx-edge.ax,ey=edge.by-edge.ay,length=std::hypot(ex,ey),tx=ex/length,ty=ey/length;
@@ -410,22 +411,26 @@ static void buildShoreRipples(const Uniforms &camera) {
         else if(look==LIQUID_LOOK_HOT) {wavelength=8;period=3.2f;reach=23;width=2.0f;tall=0.6f;strength=0.85f;}
         float phase=0.35f*(std::sin(edge.ax*0.011f+edge.ay*0.004f)+std::cos(edge.ay*0.013f-edge.ax*0.006f));
         float u=now/period+phase,lead=u-std::floor(u);
-        for(int j=0;;++j) {
-            float r,step;std::array<float,3> albedo;
-            if(look==LIQUID_LOOK_BLOOD) {
-                if(j)break;
-                r=1.5f;step=1;
-                for(int c=0;c<3;++c)albedo[c]=base[c]*0.55f;
-            } else {
-                // Crests leave the wall a wavelength apart and fade out by reach.
-                r=1.5f+wavelength*(lead+j);
-                if(r>reach)break;
-                step=(1-(r-1.5f)/(reach-1.5f))*strength;
-                if(std::round(step*4)<=0)continue;
-                albedo=crestOf(edge.sector,step);
-            }
+        // The current along this shore (water_flow.cpp: the water's own steady current). Calm
+        // water and a sheltered bank (the current leaving it) keep the ripples above, fading as
+        // the current runs harder against the bank; running along it, short bright crests hug the
+        // stone and drift downstream; pressing into it, a bow wave stands off the wall. A current
+        // the flow knows nothing of keeps none, as before.
+        float vx=0,vy=0;
+        bool current=waterSteadyCurrent(edge.sector,vx,vy);
+        if(!current&&sectorMist[edge.sector].flowing)continue;
+        float speed=std::hypot(vx,vy),into=-(vx*edge.nx+vy*edge.ny),down=vx*tx+vy*ty;
+        auto ease=[](float a,float b,float x){float t=std::clamp((x-a)/(b-a),0.0f,1.0f);return t*t*(3-2*t);};
+        float calm=1-ease(0.15f,0.6f,speed);
+        if(speed>1e-4f)calm=std::max(calm,ease(0.1f,0.4f,-into/speed));
+        bool blood=look==LIQUID_LOOK_BLOOD;
+        // A crest r out from the edge at strength step, along the stretch the view shows where
+        // on(a) allows, rounded at the ends when arcs.
+        auto crest=[&](float r,float step,bool arcs,auto on) {
+            std::array<float,3> albedo;
+            if(blood) for(int c=0;c<3;++c)albedo[c]=base[c]*0.55f;
+            else albedo=crestOf(edge.sector,step);
             float w=width+r*0.06f;
-            bool blood=look==LIQUID_LOOK_BLOOD;
             std::array<float,3> tint=albedo;
             if(blood)for(int c=0;c<3;++c)tint[c]=std::min(1.0f,albedo[c]*light);
             // Points close enough to touch at their own depth, so the crest
@@ -447,13 +452,13 @@ static void buildShoreRipples(const Uniforms &camera) {
             float x0=edge.ax+edge.nx*r,y0=edge.ay+edge.ny*r,from=0,to=length;
             if(clipToView(camera,x0,y0,z,tx,ty,4,w,from,to))
                 for(float a=from;;) {
-                    put(x0+tx*a,y0+ty*a,false);
+                    if(on(a))put(x0+tx*a,y0+ty*a,false);
                     if(a>=to)break;
                     a=std::min(to,a+spacingAt(x0+tx*a,y0+ty*a));
                 }
             // Round each end: kept only where that corner is the nearest
             // shore, which is round outside corners and pillars.
-            for(int end=0;end<2;++end) {
+            if(arcs)for(int end=0;end<2;++end) {
                 float cx=end?edge.bx:edge.ax,cy=end?edge.by:edge.ay,side=end?1.0f:-1.0f;
                 int around=std::clamp((int)(r*doomPi*0.5f/spacingAt(cx,cy)),1,64);
                 for(int k=1;k<=around;++k) {
@@ -461,22 +466,47 @@ static void buildShoreRipples(const Uniforms &camera) {
                     put(cx+edge.nx*cs+side*tx*sn,cy+edge.ny*cs+side*ty*sn,true);
                 }
             }
+        };
+        auto always=[](float){return true;};
+        for(int j=0;;++j) {
+            float r,step;
+            if(blood) {
+                if(j)break;
+                r=1.5f;step=1;
+            } else {
+                // Crests leave the wall a wavelength apart and fade out by reach.
+                r=1.5f+wavelength*(lead+j);
+                if(r>reach)break;
+                step=(1-(r-1.5f)/(reach-1.5f))*strength*calm;
+                if(std::round(step*4)<=0)continue;
+            }
+            crest(r,step,true,always);
         }
+        if(blood||!current||calm>=0.95f)continue;
+        // Along the bank: short crests a few units out, drifting downstream with the current.
+        float tics=std::floor(gameSeconds()*TICRATE);
+        for(float r:{2.5f,6.5f}) {
+            float step=std::min(speed,1.0f)*(1-calm)*0.75f*(1-(r-1.5f)/10);
+            if(std::round(step*4)<=0)continue;
+            crest(r,step,false,[&](float a){float dash=(a-down*tics)/14;return dash-std::floor(dash)<0.45f;});
+        }
+        // Against it: a bow wave, two crests standing off the wall where the current presses in.
+        if(into>0.1f)
+            for(float r:{2.0f,5.0f}) {
+                float step=std::min(into*1.5f,1.0f)*(r<3?0.85f:0.5f);
+                if(std::round(step*4)>0)crest(r,step,true,always);
+            }
     }
 }
 // Rings: up to three full circles, the inner ones a few tics behind, growing
 // a frame every frameTics and thickening as they grow. They start a light
 // step above the liquid as drawn (crestOf), lit by whatever lights it, the
 // flashlight included, step down to it as they age, and are gone at the end.
-void buildRings(Uniforms &camera) {
-    buildShoreRipples(camera);
-    if(!settings.splashes||splashLevelSerial!=r_levelserial) {rings.clear();spouts.clear();plunges.clear();return;}
-    float now=gameSeconds();
-    rings.erase(std::remove_if(rings.begin(),rings.end(),[&](const Ring &r){return now-r.born>r.life||now<r.born-0.1f;}),rings.end());
-    for(const Ring &ring:rings) {
-        float age=std::max(0.0f,std::floor((now-ring.born)*TICRATE/frameTics)*frameTics/TICRATE),fade=(1-age/ring.life)*std::max(ring.strength,0.5f);
+static void drawRing(Uniforms &camera,const Ring &ring,float age) {
+    {
+        float fade=(1-age/ring.life)*std::max(ring.strength,0.5f);
         const sector_t &sector=sectors[ring.sector];
-        if(poolIce(ring.sector).ice>0)continue;   // icing over (Phobos): its rings stop where they are
+        if(poolIce(ring.sector).ice>0)return;   // icing over (Phobos): its rings stop where they are
         float z=floorZ(&sector)+decalLift(ring.x,ring.y,camera)+0.1f;
         // Points along each circle close enough to touch at the nearest
         // depth it can have on screen, so it reads as one unbroken line.
@@ -498,6 +528,52 @@ void buildRings(Uniforms &camera) {
             }
         }
     }
+}
+// Rings where falling water lands (water_flow.cpp's landings, with the waterfall foam): the
+// water hit by a fall keeps throwing rings out from its foot, each centred on the foot so the fall
+// hides its far half. Stateless: each slot along the foot rings on a cycle of its own, from a new
+// spot every time; more, bigger and brighter rings for a taller, better-fed fall. Only landings
+// near the eye and in view, a capped number a frame.
+static void buildLandingRings(Uniforms &camera) {
+    if(!settings.waterfallFoam)return;
+    const auto &landings=waterLandings();
+    float now=gameSeconds();
+    int drawn=0;
+    for(size_t k=0;k<landings.size()&&drawn<40;++k) {
+        const WaterLanding &l=landings[k];
+        if(l.sector<0||(size_t)l.sector>=sectorMist.size()||!sectorMist[l.sector].liquid||sectorMist[l.sector].thick)continue;
+        float strength=std::min(1.0f,1.2f*l.drop/128*std::clamp(std::sqrt(waterLandingWater(l.line,l.side)),0.6f,1.5f));
+        if(strength<0.05f||!leafInView(l.leaf))continue;
+        float mx=(l.a.x+l.b.x)/2-camera.eye[0],my=(l.a.y+l.b.y)/2-camera.eye[1];
+        if(std::max(0.0f,std::hypot(mx,my)-l.length/2)>1024)continue;
+        Point d={(l.b.x-l.a.x)/l.length,(l.b.y-l.a.y)/l.length};
+        int slots=std::clamp((int)std::lround(l.length/48*(0.5f+2*strength)),1,6);
+        float size=8+32*strength;
+        for(int s=0;s<slots&&drawn<40;++s) {
+            uint32_t seed=(uint32_t)k*2654435761u^(uint32_t)s*0x9e3779b9u;
+            float life=0.7f+0.4f*hashUnit((int)k,s,seed),gap=(0.15f+0.5f*hashUnit(s,(int)k,seed^0x5au))/(0.5f+strength);
+            float period=life+gap,since=now+hashUnit((int)k,s,seed^0x33u)*period;
+            float cycle=std::floor(since/period),age=since-cycle*period;
+            if(age>life)continue;
+            uint32_t at=seed^(uint32_t)cycle*0x632be5abu;
+            float along=(0.05f+0.9f*hashUnit((int)cycle,s,at))*l.length;
+            Ring ring={l.a.x+d.x*along+l.n.x*2,l.a.y+d.y*along+l.n.y*2,0,30+size*0.6f,life,0.4f+0.6f*strength,l.sector};
+            if(waterIceHolds(ring.x,ring.y))continue;
+            drawRing(camera,ring,std::max(0.0f,std::floor(age*TICRATE/frameTics)*frameTics/TICRATE));
+            ++drawn;
+        }
+    }
+}
+void buildRings(Uniforms &camera) {
+    buildShoreRipples(camera);
+    buildWaterfallFoam(camera);
+    buildWaterMist(camera);   // mist plumes where falls land (water_mist.cpp)
+    if(!settings.splashes||splashLevelSerial!=r_levelserial) {rings.clear();spouts.clear();plunges.clear();return;}
+    float now=gameSeconds();
+    rings.erase(std::remove_if(rings.begin(),rings.end(),[&](const Ring &r){return now-r.born>r.life||now<r.born-0.1f;}),rings.end());
+    for(const Ring &ring:rings)
+        drawRing(camera,ring,std::max(0.0f,std::floor((now-ring.born)*TICRATE/frameTics)*frameTics/TICRATE));
+    buildLandingRings(camera);
     buildSpouts(camera);
     buildPlunges(camera);
 }

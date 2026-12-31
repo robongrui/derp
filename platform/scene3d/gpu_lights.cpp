@@ -123,10 +123,10 @@ bool runLights(const BakeMap &map,const BakeMap *before,const std::vector<BakeSa
     u.grid[0]=mapOrigin[0];u.grid[1]=mapOrigin[1];u.grid[2]=bakeGridCellSize();u.grid[3]=(float)gridW;
     u.size[0]=(uint32_t)gridH;u.size[1]=(uint32_t)bakeSources.size();u.size[2]=(uint32_t)firstWindowSource;u.size[3]=f2u(bakeTailShare);
     std::memcpy(u.parts,lw.parts,16);std::memcpy(u.parts2,lw.parts+4,16);
-    u.more[0]=lw.boxes;u.more[1]=lw.boxCount;u.more[2]=lw.lamps;
+    u.more[0]=lw.boxes;u.more[1]=lw.boxCount;u.more[2]=lw.lamps;u.more[3]=f2u(bakeWholeCut);
     const uint32_t group=gpucompute::groupSize(gpucompute::Kernel::Lights);
     return gpuSliced(items.size(),loadingOnThisThread()?8192:1024,most,[&](size_t first,size_t n) {
-        u.job[0]=(uint32_t)first;u.job[1]=(uint32_t)n;u.job[2]=flags|mode<<4;u.job[3]=stride;
+        u.job[0]=(uint32_t)first;u.job[1]=(uint32_t)n;u.job[2]=flags|mode<<4|(bakeLampsFar?256u:0u);u.job[3]=stride;
         gpucompute::dispatch(gpucompute::Kernel::Lights,{gpuMapBuffer(),itemBuffer,lightBuffer},{outBuffer},&u,sizeof(u),(uint32_t)((n+group-1)/group));
         gpucompute::download(outBuffer,&got[first*stride],n*4*stride);
     },mode==0?"the lamps' light":mode==1?"a door's light":"changed lamps' light");
@@ -151,7 +151,15 @@ bool lampsAgree(const BakeMap &map,const std::vector<BakeSample> &items,const st
             size_t k=j*items.size()/count;
             uint8_t here[3];
             gatherStaticAt(map,items[k],here);
-            for(int c=0;c<3;++c)off[j]|=std::abs((int)here[c]-(int)targets[k].out[c])>4;
+            // Four linear steps of light (2/255 each) as before the curve (light_bytes.h): in bytes on the
+            // curve that was a hundredth of the light near black and twice it near the top.
+            // Past 2 (the curve's log codes, 9% apart, each wider than those four steps) one code either way.
+            for(int c=0;c<3;++c) {
+                uint8_t a=here[c],b=targets[k].out[c];
+                bool apart=!linearLightBytes()&&std::max(a,b)>lightByteKnee?std::abs(a-b)>1
+                          :std::abs(lightFromByte(a)-lightFromByte(b))>4.5f*2/255;   // (4.5: linear bytes 4 apart pass, 5 fail, as before)
+                if(apart)off[j]=1;
+            }
         }
     });
     size_t wrong=0;
@@ -181,8 +189,8 @@ bool gpuGatherStatic(const BakeMap &map,const std::vector<BakeSample> &items,con
         const BakeSample &s=items[k];const StaticTarget &t=targets[k];const uint32_t *g=&got[6*k];
         float sum[3];std::memcpy(sum,g,12);
         addGlassLight(map,s.sector,s.x,s.y,s.z,s.normal,sum);
-        if(whole)for(int c=0;c<3;++c)t.out[c]=(uint8_t)std::min(255L,std::lround(sum[c]*0.5f*255));
-        else for(int c=0;c<3;++c)t.out[c]=(uint8_t)std::min(255L,std::lround(std::round(sum[c]*32)/32*0.5f*255));
+        if(whole)lightToBytes(sum,t.out);   // on the curve, as gatherStatic (light_bytes.h)
+        else for(int c=0;c<3;++c)t.out[c]=lightToByte(std::round(sum[c]*32)/32);
         if(t.direction&&directed)for(int c=0;c<4;++c)t.direction[c]=(uint8_t)(g[3]>>(8*c));
         if(t.kept) {(*t.kept)[0]=(uint16_t)(g[4]&0xFFFF);(*t.kept)[1]=(uint16_t)(g[4]>>16);(*t.kept)[2]=(uint16_t)g[5];}
     });

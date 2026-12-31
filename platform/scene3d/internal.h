@@ -60,6 +60,7 @@ void I_LatchMouse(void); // i_sdl_video.c: the mouse's newest motion, read late
 #include "../painted_tiles.h"
 #include "../surface_lighting.h"
 #include "../baked_lighting.h"
+#include "light_bytes.h"
 #include "../weapon_lighting.h"
 #include "../sprite_eyes.h"
 #include "../sprite_eyes_stock.h"
@@ -67,7 +68,8 @@ void I_LatchMouse(void); // i_sdl_video.c: the mouse's newest motion, read late
 
 namespace doom3d {
 // hot: lava, or a damaging floor whose flat is mostly red or orange (heat haze).
-struct SectorMist { bool pit=false,liquid=false,toxic=false,outdoor=false,reflective=false,hot=false,thick=false; std::array<float,3> color={0.24f,0.29f,0.32f}; };
+// flowing: a current carries its floor (Game_FlatScroll): no mirror and no shore ripples; its banks still go damp.
+struct SectorMist { bool liquid=false,toxic=false,outdoor=false,reflective=false,hot=false,thick=false,flowing=false; std::array<float,3> color={0.24f,0.29f,0.32f}; };
 // Map-space surface data, built once per level from the linedefs. Each cell
 // stores its sector, the nearest open neighbor sector with blend weights
 // (low byte for the floor, high byte for the ceiling, 255 = half the
@@ -201,6 +203,7 @@ Image &frozenFlat(int lump,int grey,int glow);
 Image &frozenWall(int texture,int grey,int glow);
 const std::array<float,3> &averageColor(Image &image);
 const byte *playpal();   // the game's palette (768 bytes), copied once
+const byte *lightTables();   // COLORMAP (34 x 256), copied once: never keep a pointer to a cached lump
 // images.cpp: the relief a wall (or flat) texture gets, RGBA8 (slope u, v, grain), for dev tools;
 // seamsOnly false: as before seams were told from tile interiors.
 std::vector<byte> reliefPreview(Image &image,bool flat,bool seamsOnly=true);
@@ -210,6 +213,18 @@ std::vector<byte> reliefPreview(Image &image,bool flat,bool seamsOnly=true);
 std::vector<byte> rebrickedWall(int w,int h,const std::vector<byte> &pixels,int split,std::string *why=nullptr);
 // images.cpp: re-bricked wall textures load again once the switch changes (applySettings).
 void rebrickSwitched();
+// glow_finder.cpp: light in a PWAD's own art that no name list knows. customWallArt and
+// customFlatArt: some of it is not the IWAD's own (W_LumpIsStockArt). lampPatchMask: the
+// texels painted by patches a name list knows glow by their kind. paintedLampMask
+// (Settings::glowFinder): artwork that looks like a light fixture glows as a lamp.
+// keepBlocks: drops lit specks smaller than minTexels. Both masks fill only what glows.
+bool customWallArt(int texture);
+bool customFlatArt(int lump);
+bool lampPatchMask(int texture,int w,int h,const byte *pixels,const byte *palette,std::vector<byte> &mask);
+bool paintedLampMask(int w,int h,const byte *pixels,const byte *palette,std::vector<byte> &mask);
+void keepBlocks(std::vector<byte> &mask,int w,int h,int minTexels);
+// images.cpp: textures the glow finder looked at load again once Settings::glowFinder changes.
+void glowFinderSwitched();
 std::array<float,3> paletteColor(const std::array<float,3> &color);
 const std::array<float,3> &brightestColor(Image &image);
 std::array<float,3> texelColor(Image &image);
@@ -220,6 +235,13 @@ std::array<float,3> texelColor(Image &image);
 // spriteFlash say which of the two a lump gets (main thread only).
 struct SpriteArt { int w=0,h=0,left=0,top=0; std::vector<byte> pixels,normals; std::array<float,3> glow={1,1,1}; float glowWeight=0,glowHeight=0.85f; };
 const char *decodeSprite(const byte *data,int size,SpriteArt &art);
+// The pixels the hand-made stock tables (*_stock.h) check a drawing by: its own, or the IWAD's drawing
+// of that name where this one is it repainted for another palette (stock_art.cpp).
+const byte *stockArtPixels(const char *name,int w,int h,int left,int top,const byte *pixels);
+const byte *stockArtPixels(const Image &image);
+// The name the stock tables know that drawing by (id's POSSG2G8 for a mapset's split-out POSSG2).
+const char *stockArtName(const char *name,int w,int h,const byte *pixels);
+const char *stockArtName(const char *name,const Image &image);
 void finishSpriteArt(SpriteArt &art,const char *name,const byte *palette,bool eyes,bool flash,bool slime=false);
 Image &keepSprite(int lump,SpriteArt &art);
 // kick_view.cpp: the kicking leg's frame (kick_frames_stock.h), as painted or relit as the guns are.
@@ -242,7 +264,23 @@ void screenTextRegister(int index,int w,int h,const byte *pixels,const byte *mas
 void screenTextUpdate();
 void screenTextShutdown();
 void precacheWeaponImage(int lump);   // weapon.cpp: a weapon frame's relit image, ahead of its first showing
-Image *weaponPackImage(int lump);     // weapon_pack.cpp: the frame rendered from a model, or null
+// weapon_materials.cpp: a weapon frame's materials per texel (game_weapon_material, resolved),
+// the spill of its glow over the rest (0-255), the glow's colour (brightest channel 1) and
+// its glowing texels in blocks of 8x8 (x, y and brightness summed), so the light counts only
+// what is on screen. Null for a frame without a table.
+struct WeaponGlowBlock { short x,y; float light; };
+struct WeaponMaterialFrame {
+    bool active=false,glowing=false;
+    std::vector<byte> materials,spill;
+    std::array<float,3> glowColor={1,1,1};
+    std::vector<WeaponGlowBlock> glowBlocks;
+};
+const WeaponMaterialFrame *weaponMaterials(int lump,int w,int h,const byte *pixels);
+// weapon_pack.cpp: the frame's normals, gloss and repainted green from the weapon pack over the
+// guessed ones; false where the pack has no such frame.
+bool weaponPackShape(int lump,int w,int h,const WeaponMaterialFrame *frame,doom_weapon_maps &maps);
+bool weaponGlowLight(const Uniforms &camera,float at[3],float &strength,float &radius,std::array<float,3> &color);
+extern int weaponGlowIndex;   // lights.cpp: the held weapon's glow among this frame's lights, or -1
 
 // sprite_normals.cpp
 std::vector<float> spriteTubeHeights(int w,int h,const byte *pixels);   // texels' true tube depth, 0 where empty
@@ -270,7 +308,22 @@ extern float mapOrigin[2],mapCell;
 extern int mapWidth,mapHeight;
 std::vector<Point> clip(const std::vector<Point> &poly,Point origin,Point direction,bool right);
 void buildMap();
+// As drawn, between tics; a fake flat at the plane that shows over it (fake_flats.cpp).
 float sectorHeight(const sector_t *sector,bool ceiling);
+// Fake flats (fake_flats.cpp): a sector whose bare upper (lower) gaps show its neighbour's
+// plane in its place, as Doom's own renderer bleeds it. findFakeFlats at load (buildMap);
+// fakeFlatOf the sector shown, or -1; drawnHeight the height drawn and baked now (no tic
+// blend); drawnFlatSector whose flat is drawn there.
+void findFakeFlats();
+int fakeFlatOf(int sector,bool ceiling);
+float fakeFlatHeight(bool ceiling,float own,float shown,float floor,float top);
+float drawnHeight(int sector,bool ceiling);
+const sector_t *drawnFlatSector(const sector_t *sector,bool ceiling);
+// Lighthouses (lighthouse.cpp): beams from a lantern down the light the map paints on its water.
+void findLighthouses();
+void lighthouseLights();                            // with the frame's lights (collectFlashes)
+void lighthouseRibbons(const Uniforms &camera);     // the beams in the air, after the sunbeams
+void lighthousesShutdown();
 // The level's mood: the authored episode's (Game_Mood, with settings.authored) or the plain derived one:
 // outdoor light, sun, window light turned round, rain and its angle.
 const game_mood &levelMood();
@@ -308,7 +361,8 @@ void buildShore();
 // Liquid edges from buildShore: a to b, the liquid sector, and the unit
 // normal pointing into the liquid. shoreDistance: signed distance per map
 // cell (into the liquid positive), as the shore texture holds it.
-struct ShoreEdge { float ax,ay,bx,by,nx,ny; int sector; };
+// fall: the wall there is falling water (Game_WallSurface liquid): its foot foams (waterfall_foam.cpp), no ripples.
+struct ShoreEdge { float ax,ay,bx,by,nx,ny; int sector; bool fall=false; };
 extern std::vector<ShoreEdge> shoreEdges;
 float shoreDistanceAt(float x,float y);
 
@@ -347,6 +401,10 @@ void placeSun();
 extern float sunPaintedYaw;
 // sun_aim.cpp: the sun placed and baked anew, as a change of hour does it.
 void sunPlaceAgain();
+// climate_keep.cpp: F4's climate on this map as DERPINFO lines (key, value), only the rows
+// not on Map's own; the Keep this weather key writes them to the player's derpinfo.txt, the
+// dev tools' Shift+I to the authored file.
+std::vector<std::pair<std::string,std::string>> climateLines();
 // map_info.cpp: the map's DERPINFO as the renderer goes by it, DERP mode's authored look
 // (Game_AuthoredInfo) under the WADs' and the player's (DerpInfo_Map). mapInfoVersion: one more
 // each time it changes; mapInfoAgain: read the authored look anew.
@@ -611,8 +669,20 @@ extern unsigned staticSerial;
 extern std::vector<StaticCell> staticGrid;
 bool gridLightActive();
 StaticCell staticCellAt(const BakeMap &map,int gx,int gy);
+StaticCell staticCellAtPoint(const BakeMap &map,float x,float y,int sector);
+StaticSample cellStatic(const StaticCell &cell,float z);
 void bakeStaticGrid();
-std::array<float,3> bakedLightAt(float x,float y,float z,const sector_t *sector,StaticSample *sample=nullptr);
+// thing: the mobj lit there, if any; a decoration that blocks light takes its own samples
+// (decoration_light.cpp) instead of the grid's or a trace it would stand in the way of.
+std::array<float,3> bakedLightAt(float x,float y,float z,const sector_t *sector,StaticSample *sample=nullptr,const mobj_t *thing=nullptr);
+
+// decoration_light.cpp
+void forgetBakeThings();
+void noteBakeThing(const mobj_t *thing);
+int bakeThingOf(const mobj_t *thing);
+void bakeDecorationLight();
+const StaticCell *decorationCell(int index);
+void relightDecorations(const std::vector<size_t> &changed);
 unsigned packedLampTint(const StaticSample &statics,float light);
 bool staticShadow(const StaticSample &sample,float z,ShadowLight &light);
 
@@ -646,7 +716,11 @@ float groupFlicker(int group);
 extern int lampGroupCount;
 extern float lampGroupFlicker[flickerGroups];
 void updateLampGroups(const float eye[3]);
-BakeLight decorationSource(const mobj_t &thing);
+// steady: as the bakes take it, in bakeFrame's frame, the same at any tic.
+BakeLight decorationSource(const mobj_t &thing,bool steady=false);
+// The frame the bakes take a thing in: its spawn state's while it shows that sprite, so an
+// animated torch or lamp bakes alike at any tic (a re-bake after F4 took that tic's frame).
+int bakeFrame(const mobj_t &thing);
 float decorationFlicker(const mobj_t &thing);   // its flame's level this tic, 1 at its brightest frame
 extern std::vector<StaticFog> staticFog;
 void collectFlashes(float fraction,const Uniforms &camera);
@@ -654,6 +728,7 @@ float flashAt(float x,float y,float z,const Flash &f);
 void findDoors();
 bool doorLine(int line);                   // a face of a door (findDoors: a sector shut at level start)
 void selectFogLights(const Uniforms &camera);
+bool lampsInAir();                         // static lamps glow in the fog (off: bloom halos them; lights.cpp)
 void assignLightMasks();
 void skipProfiledLights();
 // The perf test's feature knob (I_Render3DProfileKnob) on the frame's camera; nothing unless one is set.
@@ -672,6 +747,11 @@ std::vector<SurfaceLight> mergedSurfaceLights(std::vector<SurfaceLight> tiles);
 void collectFlatLights();
 void collectSurfaceLights();
 void wallLights(const line_t &line,int side,Point a,Point b,float bottom,float top,int tex,float anchor,int span);
+// A side's texture offset as it stood when the level was first drawn (side: its index in sides).
+// The glowing tiles (wallLights) and the bake cache's key go by it, not by the offset now: a
+// scrolling wall (line special 48, Heretic's 99 too) moves its glow every tic, so lamps baked
+// at another tic (a re-bake after F4) came out unlike those of a fresh load.
+fixed_t lampSideOffset(int side);
 // The glowing tiles of a wall piece (u: the texture offset at its start, len its length): the
 // texture repeats whose glow's centre lies on it. A piece that shows a repeat's glow without
 // its centre (a strip lower than the texture is tall, the end of a light grid) has that one
@@ -704,6 +784,7 @@ bool lampOut(int sector,const Image &image);
 int lampLightLevel(const sector_t *sector);
 int lampPeakLevel(int sector);
 bool lampLevelsFollow();   // lamps follow a switched sector's level; true when any changed
+std::vector<int> takeSwitchedLampSectors();   // the sectors lampLevelsFollow switched since last taken
 // room_fill.cpp: whole-level lighting's one light with no source, per room. Solved when the bakes are done.
 void solveRoomFill();
 float roomFillNow(const sector_t *sector);
@@ -1456,6 +1537,47 @@ bool overLiquid(float x,float y);   // a liquid floor under (x,y) that splashes
 void watchSplashes();
 void buildRings(Uniforms &camera);
 float liquidLight(int sector,Image &flat,float x,float y,float z,const Uniforms &camera);
+// Water's foam: color lifted toward white by lift, only as far as light (0-1) allows.
+std::array<float,3> foam(std::array<float,3> color,float lift,float light);
+// A liquid crest's tint for crestVertices: the liquid as drawn, brighter by fresh (0-1) in quarter steps.
+std::array<float,3> crestOf(int sector,float fresh);
+// The stretch [lo,hi] of a line from (x,y,z) along (tx,ty) the view can show (widened by margin
+// map units), at least nearest in front of the eye; false when none of it shows.
+bool clipToView(const Uniforms &camera,float x,float y,float z,float tx,float ty,float nearest,float margin,float &lo,float &hi);
+// waterfall_foam.cpp: foam and spray at the feet of falling-water walls (settings.waterfallFoam).
+void buildWaterfallFoam(const Uniforms &camera);
+// A side of falling water (a lower section stepping down from higher water, or a one-sided
+// wall), Game_WallSurface liquid: its texture, else 0.
+int fallTexture(const line_t &line,int side);
+// water_lips.cpp: the lips of falling water, where it pours over a step (PLAN-water-lips.md).
+// Found at level load; -waterlipslog lists every candidate with its reason. addWaterLip draws a
+// lip's sheet into its riser's batch (wallGeometry); waterLipReach: how far out from the riser its
+// curtain lands, 0 where there is none.
+void findWaterLips();
+// water_flow.cpp: a level's liquids as connected bodies (PLAN-water-flow.md, settings.waterFlow),
+// found at level load; -waterflowlog lists bodies, inferred currents and spills. waterCurrent: a
+// floor's current this tic, the game's own or inferred (direction, whole texels moved);
+// waterFallSlide: how far down a wall of falling water has slid this tic, in texels;
+// applyWaterFlow: keeps the mirror and ripple flags in step with the option (each frame).
+void findWaterFlow();
+bool waterCurrent(int sector,int tic,float &dx,float &dy,float &moved);
+float waterFallSlide(int line,int side,int tic);
+// A leaf's floor of moving water cut on the flow grid, the flow at its corners for the shader
+// (world/flow.glsl); false where it has none (then the floor is drawn and scrolled as before).
+bool addFlowingFloor(std::vector<Vertex> &out,int leaf,float z,float light,unsigned mode,bool water);
+void applyWaterFlow();
+// Where falling water lands in a body (a spill's foot, a fall from a wall or ledge): the side it
+// falls down (a, b as drawn, n into the water), the water's floor and ceiling, the drop, the water
+// it brings (64-unit widths) and the leaf just in front. waterLandingWater: per 64 units of foot.
+struct WaterLanding { int line,side,sector=0,leaf=0; Point a{},b{},n{}; float length=0,bottom=0,top=0,drop=0,water=0; };
+const std::vector<WaterLanding> &waterLandings();
+float waterLandingWater(int line,int side);
+// A water's own steady current in map units a tic (the game's, or inferred), for shore ripples.
+bool waterSteadyCurrent(int sector,float &vx,float &vy);
+// water_mist.cpp: mist plumes rising from strong landings, as spray specks in the crest pass.
+void buildWaterMist(const Uniforms &camera);
+void addWaterLip(const line_t &line,int side,int texture,float anchor,float light,unsigned seed);
+float waterLipReach(int line,int side);
 std::array<float,3> gooColor(int sector,uint32_t seed,float x,float y,float z,const Uniforms &camera);
 void buildBubbles(const Uniforms &camera);
 
@@ -1749,6 +1871,8 @@ void weatherShutdown();
 // colour of the falling kind's (albedo; glow: how bright they stay in the
 // dark, 0 lit only by their sector), and how wet the ground lies under it.
 void buildRainDrops(const Uniforms &camera,const std::array<float,3> &albedo,float glow);
+// Under the sea (Game_UnderSea): a drop of condensation off the dome now and then (rain.cpp).
+void buildCondensation(const Uniforms &camera);
 float rainGround(const WeatherGround &cell);
 // ash.cpp: the eruption's pall over the far open ground (c.haze) while ash falls.
 void ashHazeUniforms(Uniforms &camera);
@@ -2056,6 +2180,16 @@ void spaceShutdown();
 // sky_layers.cpp: the sky's layers by distance, baked as the sky texture
 // changes; skyLayersUniforms each frame (camera.skyLayers).
 void skyLayersUniforms(Uniforms &camera);
+// A painted planet drawn as a real body (sky_planet.cpp): camera.skyPlanet, and whether this sky has one.
+void skyPlanetUniforms(Uniforms &camera);
+bool skyHasPlanet();
+// Whether this sky's light places the level's sun (skyPlanetSun answers), and whether it is E2's
+// first ridge sky, which has none: night until the crosses show.
+bool skyPlacesSun();
+bool skySunless();
+// Its sun, which lights the level too (Planets Real; E2's ridge skies always): where, how much and in what colour.
+bool skyPlanetSun(float &yaw,float &elevation,float &strength,std::array<float,3> &tint);
+float skyPlanetEclipse();
 void skyLayersShutdown();
 // The sky's towers as sky/depth.glsl builds them, in near-ring radii: at
 // skyShrink of the painted height, on a floor skyFloorDrop under the
@@ -2071,6 +2205,8 @@ extern float skyShrink;   // 0.9, less where a painting's cliffs would loom (sky
 // horizon; a tall painting with its ground along the bottom (2025 Heretic)
 // takes a lower horizon to get that ground above it (sky_profiles.cpp).
 extern float skyRowHorizon,skyRowScale;
+// The same for the plain painting, sky depth off: a tall DOOM sky at vanilla's proportions.
+void skyPlainRows(int height,float &horizon,float &scale);
 // How far down the painting is sky (0 all of it), where ground fills its foot.
 extern int skyPaintRows;
 // What sky_light.cpp lights: the layers texture's bytes as uploaded, the
@@ -2108,6 +2244,8 @@ void exposureShutdown();
 void updateExposure(Uniforms &camera);
 // The exposure the eye has settled to (1 without eye adaptation), as last set for the shaders.
 float eyeExposure();
+float lightCurveGamma();   // exposure.cpp: DERP_LIGHTCURVE's g, 0 off
+bool eyeLongShoulder();    // exposure.cpp: eye adaptation's longer shoulder and metering (not DERP_OLDEYE)
 void updateFlashlightTint(Uniforms &camera);
 bool flashlightBounce(float position[3],float normal[2],std::array<float,3> &color,float &strength);
 

@@ -99,7 +99,7 @@ vec3 lampSheet() {
         color*=1.0-c.haze.w*0.6*(1.0-exp(-max(length(vWorld-c.eye.xyz)-256.0,0.0)/1400.0));
     if(c.effects.z==0.0) {
         float way=length(vWorld-c.eye.xyz);
-        if(c.materials.z>0.0&&way>0.01) color*=exp(-heightFogTau(c.eye.z,vWorld.z,way,c.fog.x,c.fog.y,c.fog.z));
+        if(c.materials.z>0.0&&way>0.01) color*=exp(-heightFogTau(c.eye.z,vWorld.z,way,c.fog.x,c.fog.y,c.fog.z))*fogWeatherThrough(way);
         color*=c.fx.x;
     }
     return color;

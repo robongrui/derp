@@ -38,6 +38,7 @@ rcsid[] = "$Id: g_game.c,v 1.8 1997/02/03 22:45:09 b1 Exp $";
 #include "m_misc.h"
 #include "m_menu.h"
 #include "m_random.h"
+#include "g_mapsky.h"
 #include "i_system.h"
 #include "i_video.h"
 
@@ -589,7 +590,11 @@ void G_MouseTurn (int* last, int* pending)
 // G_DoLoadLevel 
 //
 extern  gamestate_t     wipegamestate; 
- 
+
+// The sky G_InitNew chose for the episode, so a level after one whose
+// map-info named another sky gets the episode's back (DOOM 1 sets it only there).
+static int episodesky = -1;
+
 void G_DoLoadLevel (void) 
 { 
     int             i; 
@@ -611,6 +616,15 @@ void G_DoLoadLevel (void)
 	else
 	    if (gamemap < 21)
 		skytexture = R_TextureNumForName ("SKY2");
+    }
+    else if (episodesky >= 0)
+	skytexture = episodesky;
+    // A sky the mapset's UMAPINFO / MAPINFO / EMAPINFO names for this level
+    // (g_mapsky.c): drawing only, so demos and saves are untouched.
+    {
+	int named = G_MapSkyTexture (gameepisode, gamemap);
+	if (named >= 0)
+	    skytexture = named;
     }
 
     levelstarttic = gametic;        // for time calculation
@@ -1747,6 +1761,7 @@ G_InitNew
 		skytexture = R_TextureNumForName ("SKY4");
 	    break;
 	} 
+    episodesky = skytexture;
  
     G_DoLoadLevel (); 
 } 

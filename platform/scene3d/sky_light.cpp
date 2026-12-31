@@ -8,7 +8,7 @@
    The painting repeats four times round the horizon but the sun comes from
    one side, so the bake is four paintings wide.
 
-   RGBA8, 4*width x 2*height: R the near towers' sun light (with the
+   RGBA8, 1024 (a turn) x 2*height: R the near towers' sun light (with the
    scattered light), G their sky light, B and A the far towers'; a byte to
    1.5. sky/depth.glsl mixes the two by how strong the sun is now. The lower
    half holds where snow can lie (R near, B far: how flat the ground faces
@@ -69,7 +69,7 @@ bool texelLight(const Towers &T,int X,int y,int ring,const float sun[3],float &d
     float lo=0,hi=1;
     if(counted(1)<=fromTop)lo=hi;
     else for(int k=0;k<16;++k){float m=(lo+hi)/2;if(counted(m)<fromTop)lo=m;else hi=m;}
-    float u=(lo+hi)/2,theta=-(X+0.5f)*2*doomPi/(4.0f*p.w),rho=depth-u*reach;
+    float u=(lo+hi)/2,theta=-(X+0.5f)*2*doomPi/1024.0f,rho=depth-u*reach;
     float out2[2]={std::cos(theta),std::sin(theta)},way[3]={-out2[1],out2[0],0};
     float point[3]={out2[0]*rho,out2[1]*rho,heightAt(u)};
     // Its normal: flat where the painted crest cuts the face off, else the
@@ -78,7 +78,7 @@ bool texelLight(const Towers &T,int X,int y,int ring,const float sun[3],float &d
     // painted shading.
     bool cut=floor+(shape-floor)*Towers::profile(u)>top;
     float fallBy=u>0&&!cut?-(shape-floor)*std::min(Towers::fall(u),8.0f)/reach:0;
-    float crestSlope=cut?0:(T.rise(T.texel(p.h,x-3)[ring+2])-T.rise(T.texel(p.h,x+3)[ring+2]))*depth/(6*2*doomPi/(4.0f*p.w)*std::max(rho,1e-4f));
+    float crestSlope=cut?0:(T.rise(T.texel(p.h,x-3)[ring+2])-T.rise(T.texel(p.h,x+3)[ring+2]))*depth/(6*2*doomPi/1024.0f*std::max(rho,1e-4f));
     float n[3]={out2[0]*fallBy-way[0]*crestSlope*Towers::profile(u),out2[1]*fallBy-way[1]*crestSlope*Towers::profile(u),1};
     auto normalize=[](float v[3]){float l=std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]);if(l>0)for(int c=0;c<3;++c)v[c]/=l;};
     normalize(n);
@@ -92,8 +92,8 @@ bool texelLight(const Towers &T,int X,int y,int ring,const float sun[3],float &d
     // The rock's lumps (rock), raised where the noise is high: its slope
     // across the columns (which run the other way round) and down the rows.
     uint32_t seed=0x5EEDu+ring*7919u;
-    float gx=(rock(X+1.0f,(float)y,4*p.w,seed)-rock(X-1.0f,(float)y,4*p.w,seed))*0.5f;
-    float gy=(rock((float)X,y+1.0f,4*p.w,seed)-rock((float)X,y-1.0f,4*p.w,seed))*0.5f;
+    float gx=(rock(X+1.0f,(float)y,1024,seed)-rock(X-1.0f,(float)y,1024,seed))*0.5f;
+    float gy=(rock((float)X,y+1.0f,1024,seed)-rock((float)X,y-1.0f,1024,seed))*0.5f;
     const float lumps=12.0f;
     for(int c=0;c<3;++c)n[c]+=lumps*(gx*way[c]+gy*up[c]);
     normalize(n);
@@ -128,7 +128,7 @@ void bakeLight() {
     const byte none[4]={encode(0.5f),encode(0.9f),encode(0.5f),encode(0.9f)};
     lightTexture=gpuCreateTexture(GpuFormat::RGBA8,1,1,none,4);
     if(p.w<=0||p.texels.empty())return;
-    int W=4*p.w;
+    int W=1024;   // a turn of the sky: the painting four times at 256 wide, once at 1024
     std::vector<byte> out(4*(size_t)W*2*p.h,0);
     for(size_t i=0;i<4*(size_t)W*p.h;i+=4)std::copy(none,none+4,&out[i]);
     Towers T{p};

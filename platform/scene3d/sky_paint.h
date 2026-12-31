@@ -37,6 +37,17 @@ bool bakeCity(const SkyImage &s,uint32_t seed,std::vector<byte> &texels,float &m
 // front and back slices (crestPeaks' order; slice i runs from saddle i-1 to
 // saddle i), the side of the dip the front one carries on to (1 right, 0
 // left), and per column (-1 none) the row the front one starts at there.
+// sky_space.cpp: what open space takes from its painting, as sky/space.glsl draws it: the layers
+// texture's texels (64x1: its colours dark to bright, its stars' colour; with a ridge, BTSX E2's,
+// w x (h+2): its crest and glow, then the painted rock, sky/ridge.glsl); stats: starry, varied, bright.
+std::vector<byte> bakeSpace(const SkyImage &s,const float planet[4],const float moon[3],float fillRadius,int donor,bool ridge,float stats[3],int &texW,int &texH);
+// The column E2's glow behind the ridge is brightest at, on the sky now.
+int skyRidgeGlowColumn();
+// E2's ridge crest per column (from SKY2TALL), empty where that painting isn't BTSX's.
+const std::vector<int> &skyRidgeCrest();
+// sky_planet.cpp: whether the sky drawn is open space, its planet and moon to take out of it, and
+// whether a ridge stands along its foot.
+bool skySpaceArt(float planet[4],float moon[3],float &fillRadius,int &donor,bool &ridge);
 struct SkyOverlap { int front,back,side; std::vector<int> top; };
 std::vector<SkyOverlap> skyOverlaps(const SkyImage &s,const std::vector<int> &crest,const std::vector<int> &peaks,const std::vector<int> &saddles,float floorRow);
 // sky_relief.cpp: each near-rock texel's shade (how far it lies back) into

@@ -24,7 +24,7 @@ namespace {
 const int fine=4;   // samples a side, past Anchored
 // The nearest palette colour to an average, by 5 bits a channel, found once each.
 unsigned char nearestPalette(int r,int g,int b) {
-    static const unsigned char *palette=(const unsigned char*)W_CacheLumpName((char*)"PLAYPAL",PU_STATIC);
+    const unsigned char *palette=playpal();
     static std::vector<int16_t> found(32768,-1);
     int key=(r>>3)<<10|(g>>3)<<5|(b>>3);
     if(found[key]<0) {
@@ -74,7 +74,7 @@ void cardPixels(const std::vector<CardQuad> &quads,int size,int mode,const std::
         for(size_t at=0;at<(size_t)size*size;++at)if(sample[at]>=0) {pixels[at*2]=(unsigned char)sample[at];pixels[at*2+1]=255;}
         return;
     }
-    static const unsigned char *palette=(const unsigned char*)W_CacheLumpName((char*)"PLAYPAL",PU_STATIC);
+    const unsigned char *palette=playpal();
     bool steady=cardSteady(mode)&&prev&&prev->size()==pixels.size(),blended=mode>=CARD_BLENDED;
     for(int j=0;j<size;++j)for(int i=0;i<size;++i) {
         int colours[fine*fine],counts[fine*fine],kinds=0,covered=0,r=0,g=0,b=0;

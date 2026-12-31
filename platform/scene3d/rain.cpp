@@ -274,6 +274,54 @@ void buildRainDrops(const Uniforms &camera,const std::array<float,3> &albedo,flo
     }
 }
 
+// Under the sea (Game_UnderSea, Heretic's E3): now and then a drop of condensation lets go of the
+// dome's glass far overhead and comes down on the open ground, as a leak's does, already falling
+// fast when it comes out of the sky; it splashes, rings a pool, and near the eye it is heard (the
+// walls' drip, I_CondensationDrip). One chance per 192-unit cell out to 768 units, each cell on
+// its own slow clock (a drop every 12 to 30 seconds, somewhere in it), so about one a second
+// lands somewhere round the eye. Its own random numbers, a tic at a time.
+void buildCondensation(const Uniforms &camera) {
+    constexpr float cell=192,reach=768,startSpeed=480,gravity=800;
+    dropAlbedo=rainAlbedo();dropGlow=0;
+    const uint32_t levelSeed=weatherSeed()^0x5eadu;
+    float now=std::floor(gameSeconds()*TICRATE)/TICRATE;
+    static std::unordered_map<uint64_t,int> heard;   // each cell's last drop heard
+    static unsigned heardLevel=~0u;
+    if(heardLevel!=r_levelserial) {heard.clear();heardLevel=r_levelserial;}
+    int gx0=(int)std::floor((camera.eye[0]-reach)/cell),gx1=(int)std::floor((camera.eye[0]+reach)/cell);
+    int gy0=(int)std::floor((camera.eye[1]-reach)/cell),gy1=(int)std::floor((camera.eye[1]+reach)/cell);
+    for(int gy=gy0;gy<=gy1;++gy)for(int gx=gx0;gx<=gx1;++gx) {
+        float period=12+18*hashUnit(gx,gy,levelSeed),clock=now+hashUnit(gx,gy,levelSeed^1u)*period;
+        int cycle=(int)std::floor(clock/period);
+        float age=clock-cycle*period;
+        uint32_t own=hash32((uint32_t)gx*73856093u^(uint32_t)gy*19349663u^levelSeed^(uint32_t)cycle*2654435761u);
+        float x=(gx+hashUnit(cycle,1,own))*cell,y=(gy+hashUnit(cycle,2,own))*cell;
+        if(std::hypot(x-camera.eye[0],y-camera.eye[1])>reach)continue;
+        const sector_t *sector=sectorAt(x,y);
+        if(!sector||!underSky(int(sector-sectors)))continue;
+        float floor=floorZ(sector),top=skyFallTop(*sector,208),height=top-floor;
+        if(height<8)continue;
+        // Down from the sky ceiling: height = v t + g t^2 / 2.
+        float fall=(-startSpeed+std::sqrt(startSpeed*startSpeed+2*gravity*height))/gravity;
+        if(age<fall) {
+            float z=top-startSpeed*age-0.5f*gravity*age*age;
+            streak(camera,x,y,z,0,0,-(startSpeed+gravity*age),5,1,rainColor(*sector,x,y,z),0.55f);
+            continue;
+        }
+        float tics=(age-fall)*TICRATE;
+        if(tics>4)continue;
+        splash(camera,x,y,floor,tics,*sector,own);
+        // Heard once, near enough.
+        uint64_t key=((uint64_t)(uint32_t)gx<<32)|(uint32_t)gy;
+        float distance=std::hypot(x-camera.eye[0],y-camera.eye[1]);
+        auto at=heard.find(key);
+        if(distance<512&&(at==heard.end()||at->second!=cycle)) {
+            heard[key]=cycle;
+            I_CondensationDrip(x,y,floor+1,0.5f*(1-distance/512));
+        }
+    }
+}
+
 // How wet the ground lies under the rain: the foot of a wall facing it runs
 // soaked, the lee of a wall, roof or ledge stays nearly dry; elsewhere in
 // patches damp, wet and soaked with puddles between.

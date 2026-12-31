@@ -25,6 +25,7 @@
    to sky_light.cpp, which bakes the towers' light from them. */
 #include "sky_profiles.h"
 #include "sky_kind.h"
+#include "../wad_probe.h"
 
 namespace doom3d {
 float skyRowHorizon=0.70f,skyRowScale=0.68f,skyShrink=0.9f;
@@ -657,6 +658,10 @@ void delightLayer(const Sky &s,std::vector<int> &layer,std::vector<byte> &out,in
 GpuTextureRef layersTexture;
 SkyPaint paint;   // what sky_light.cpp lights
 int bakedSky=-1,bakedSetting=-1;
+bool spaceOn=false,spaceRidge=false;float spaceStats[3]={};   // open space recreated (sky_space.cpp), in place of the layers
+// BTSX E2: space behind sky depth's towers, the towers its ridge (spaceRidge and layersOn). Space's
+// colours ride in the settings row (texels 64-96: sky/space.glsl's spaceRamp).
+std::vector<byte> spaceRamp;
 bool layersOn=false,farOn=false,cityOn=false;   // cityOn: the near ring is a painted city's buildings (sky_city.cpp)
 float maxTop[2]={};   // the near and far rings' tallest tower top, over the reference eye in each ring's radii
 // Where the painting is seen from: the map's middle at a typical eye
@@ -714,6 +719,7 @@ void farRidge(const Sky &s,const unsigned char *ridge,bool paintedRock,uint32_t 
 // A bake done: its bytes to what lights it, the rock's limits read off them,
 // and up to the card.
 void publishLayers(int w,int h,std::vector<byte> &texels,std::vector<byte> &normals,bool far) {
+    if(spaceRidge&&spaceRamp.size()>=33*4&&w>=97)std::copy(spaceRamp.begin(),spaceRamp.begin()+33*4,&texels[4*((size_t)w*(h+1)+64)]);
     paint.w=w;paint.h=h;paint.texels=std::move(texels);paint.normals=std::move(normals);
     paint.far=far;paint.maxTop[0]=maxTop[0];paint.maxTop[1]=maxTop[1];
     skyRockLimits(paint,cityOn,farOn);
@@ -729,15 +735,20 @@ void bakeCloudScene(const Sky &art,const Sky &clean,const SkyCloudProfile *profi
     std::vector<byte> texels,normals(4*art.w*art.h,128);
     maxTop[0]=maxTop[1]=0;farOn=false;
     bakeCloudSky(clean,texels,profile&&profile->skyRows?profile->skyRows:clean.h);
-    if(profile)skyCloudFieldBake(clean,*profile,texels);
+    // Under the sea (Game_UnderSea) its bands are water seen through the dome's glass, no
+    // clouds to build over them, and its spire is one of the dome's ribs: the settings' texel
+    // 6 A marks it, and sky/dome_frame.glsl raises four, arching over to meet overhead.
+    bool dome=left&&Game_UnderSea();
+    if(profile&&!dome)skyCloudFieldBake(clean,*profile,texels);
     if(left)spireTexels(art,*left,*right,texels);
+    if(dome)texels[4*(art.w*(art.h+1)+6)+3]=255;
     if(treeAlpha)treeTexels(art,clean,profile->treeRow,*treeAlpha,texels);
     if(profile&&profile->ridge)farRidge(clean,profile->ridge,profile->paintedRock,seed,texels,normals);
     publishLayers(art.w,art.h,texels,normals,farOn);
 }
 
 void bake() {
-    layersOn=false;
+    layersOn=false;spaceOn=spaceRidge=false;spaceRamp.clear();
     skyCloudFieldClear();
     skyRowHorizon=0.70f;skyRowScale=0.68f;skyPaintRows=0;skyShrink=0.9f;
     if(cityOn)referenceLevel=~0u;   // the rings' radius follows what the sky is
@@ -756,6 +767,26 @@ void bake() {
     float top=0;
     for(int y=1;y<s.h;++y)for(int x=0;x<s.w;++x){float e=dist(s.rgb[(y-1)*s.w+x],s.rgb[y*s.w+x]);s.edge[y*s.w+x]=e;top=std::max(top,e);}
     for(float &e:s.edge)e/=std::max(top,1.0f);
+    // Open space (sky_space.cpp): no ridges to split off, its nebula and stars recreated instead
+    // (the generic pass made towers of its nebula).
+    {
+        float planet[4],moon[3],fillRadius;int donor;bool ridge;
+        if(skySpaceArt(planet,moon,fillRadius,donor,ridge)) {
+            int tw,th;
+            std::vector<byte> texels=bakeSpace(s,planet,moon,fillRadius,donor,ridge,spaceStats,tw,th);
+            // E2's ridge (a crest found): the mountain bake below builds it as towers, as E1M1's, in
+            // the painting's own rows at vanilla's proportions; space goes behind them.
+            if(ridge&&th>1&&(int)skyRidgeCrest().size()==s.w) {
+                spaceRidge=true;
+                spaceRamp.assign(texels.begin(),texels.begin()+33*4);
+                skyPlainRows(s.h,skyRowHorizon,skyRowScale);
+            } else {
+                layersTexture=gpuCreateTexture(GpuFormat::RGBA8,tw,th,texels.data(),tw*4);
+                spaceOn=true;spaceRidge=th>1;
+                return;
+            }
+        }
+    }
 
     uint32_t seed=hash((uint32_t)skytexture,s.w*977+s.h);
     const SkyCloudProfile *profile=skyCloudProfile(s);
@@ -768,7 +799,7 @@ void bake() {
     // A painted city is cut along its dark buildings instead (sky_city.cpp).
     {
         std::vector<byte> texels;float tallest=0,farTallest=0;
-        if(bakeCity(s,seed,texels,tallest,farTallest)) {
+        if(!spaceRidge&&bakeCity(s,seed,texels,tallest,farTallest)) {
             maxTop[0]=tallest;maxTop[1]=farTallest;farOn=true;
             // Its clouds, from the smoke over its skyline.
             if(profile) {
@@ -807,6 +838,11 @@ void bake() {
     bool skyOk=seamContrast(s,line,all)>=4&&clinging<0.2f*s.w;
     bool farOk=skyOk&&!shown.empty()&&seamContrast(s,cut,shown)>=3.4f&&(red||(eta>0.5f&&visible>0.1f));
     // Its mountains marked by hand, where no edge finds them: one ring of them.
+    // E2's ridge, the crest read from SKY2TALL (sky_space.cpp): one ring of it.
+    if(spaceRidge) {
+        line=skyRidgeCrest();
+        cut=line;skyOk=true;farOk=false;
+    }
     if(profile&&profile->crest) {
         line.assign(profile->crest,profile->crest+s.w);
         cut=line;skyOk=true;farOk=false;
@@ -916,6 +952,7 @@ void bake() {
     p[0]=(byte)std::clamp((int)std::lround(level),0,255);p[1]=(byte)std::clamp((int)std::lround(ramp),1,255);
     p[2]=(byte)s.nearest(mist);p[3]=1;
     bakeHell(s,line,&p[20],profile?profile->hellKind:0);   // a red sky over them: hell's (sky/hell.glsl)
+    if(spaceRidge)p[20]=0;   // E2's red sky is space's, not hell's writhing
     // A hanging one's tendrils, each its own (sky_tendrils.cpp).
     if(p[20]==3)bakeTendrils(s,nearTop,texels);
     // A writhing sky's dark shapes, blurred, in the far ridge's channel: its
@@ -986,8 +1023,10 @@ void bake() {
 std::vector<int> skyFill(const SkyImage &s,const std::vector<int> &top,const std::vector<int> &have,bool crest,int haze,uint32_t seed) {return fill(s,top,have,crest,haze,seed);}
 
 const GpuTextureRef &skyLayersImage() {
-    if(!layersTexture||bakedSky!=skytexture||bakedSetting!=settings.skyLayers) {
-        bakedSky=skytexture;bakedSetting=settings.skyLayers;bake();
+    // Under the sea or not (Game_UnderSea) bakes the same painting two ways: DOS Heretic's E3 and E5 share SKY3.
+    static int bakedSea=-1;
+    if(!layersTexture||bakedSky!=skytexture||bakedSetting!=settings.skyLayers||bakedSea!=Game_UnderSea()) {
+        bakedSky=skytexture;bakedSetting=settings.skyLayers;bakedSea=Game_UnderSea();bake();
     }
     return layersTexture;
 }
@@ -1016,6 +1055,17 @@ SkyKind skyKind() {
 // those settings change. Never from how hard it falls this moment: that laid
 // snow on the peaks and took it off again with every gust.
 float lyingSnow() {return std::clamp((falling()==WEATHER_SNOW?0.55f:0.0f)+0.35f*climateCold(),0.0f,1.0f);}
+
+// The plain painting's rows (sky.frag without sky depth): vanilla's 128-row skies keep the
+// stretch that lifts their top edge to about 46 degrees; a DOOM sky taller than that (BTSX's
+// SKY1TALL, made for freelook) is drawn at vanilla's own proportions, 160 rows a unit of rise
+// against 1024 columns a turn, with the horizon 28 rows over its foot as on a 128-row sky
+// (vanilla's row 100), so the rows added on top are what shows looking up.
+void skyPlainRows(int height,float &horizon,float &scale) {
+    horizon=0.70f;scale=0.68f;
+    if(Game_WadKind()!=DOOM_WAD_DOOM||height<=128)return;
+    horizon=(height-28)/(float)height;scale=160.0f/height;
+}
 
 void skyLayersUniforms(Uniforms &camera) {
     skyLayersImage();
@@ -1063,7 +1113,12 @@ void skyLayersUniforms(Uniforms &camera) {
     skySunUpdate(camera,paint,layersOn&&!cityOn);
     camera.skyState[2]=skySunClear;camera.skyState[3]=sunshower()?1.0f:0.0f;
     camera.skyExtent[0]=maxTop[0];camera.skyExtent[1]=maxTop[1];camera.skyExtent[2]=farOn?1.0f:0.0f;camera.skyExtent[3]=floorDrop;
+    skyPlainRows(wallImage(skytexture).height,camera.skyRows[0],camera.skyRows[1]);
+    skyPlanetUniforms(camera);   // a painted planet as a real body (sky_planet.cpp)
+    // 1 space, 2 space over E2's ridge painted flat, 3 space behind E2's ridge as towers.
+    camera.skySpace[0]=spaceOn?(spaceRidge?2.0f:1.0f):spaceRidge&&layersOn?3.0f:0.0f;
+    for(int k=0;k<2;++k)camera.skySpace[1+k]=spaceOn||(spaceRidge&&layersOn)?spaceStats[k]:0.0f;   // (w: scene.cpp's, the light curve)
 }
 
-void skyLayersShutdown() {skyCloudFieldClear();skyCloudNoiseShutdown();layersTexture=nullptr;paint=SkyPaint{};bakedSky=bakedSetting=-1;layersOn=farOn=false;referenceLevel=~0u;}
+void skyLayersShutdown() {skyCloudFieldClear();skyCloudNoiseShutdown();layersTexture=nullptr;paint=SkyPaint{};bakedSky=bakedSetting=-1;layersOn=farOn=spaceOn=false;referenceLevel=~0u;}
 } // namespace doom3d

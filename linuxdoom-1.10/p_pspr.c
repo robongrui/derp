@@ -49,6 +49,12 @@ rcsid[] = "$Id: p_pspr.c,v 1.5 1997/02/03 22:45:12 b1 Exp $";
 #include "p_pspr.h"
 #include "d_deh.h"
 #include "../platform/stride.h"
+#include "m_argv.h"
+#include <ctype.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void DERP_WeaponShot(player_t *player);
 
 #define LOWERSPEED		FRACUNIT*6
 #define RAISESPEED		FRACUNIT*6
@@ -964,6 +970,68 @@ void P_MovePsprites (player_t* player)
     
     player->psprites[ps_flash].sx = player->psprites[ps_weapon].sx;
     player->psprites[ps_flash].sy = player->psprites[ps_weapon].sy;
+    DERP_WeaponShot (player);
+}
+
+//
+// DERP_WeaponShot: a test option for pictures of the held weapons
+// (devtools/weapon_sheet, the weapon materials), as Heretic's and Hexen's.
+// -weaponshot LIST holds weapons on frames, one after another: LIST is weapon
+// (0 fist, 1 pistol, 2 shotgun, 3 chaingun, 4 rocket launcher, 5 plasma gun,
+// 6 BFG, 7 chainsaw, 8 super shotgun) and frame letter pairs, comma separated
+// ("0A,2C,8E"), each held for -weaponshotevery tics (35). A weapon is held on
+// its first state showing that frame, placed as that state places it; no
+// action runs, nothing bobs and no flash shows. -weaponshotat X Y ANGLE: the
+// pictures taken there, facing ANGLE degrees (0 east).
+//
+static void DERP_WeaponShot (player_t *player)
+{
+    static int arg = -1, every = 35, placed;
+    int weapon, frame, sprite, s, shot, count, at;
+    const char *list;
+    pspdef_t *psp;
+    if (arg < 0)
+    {
+	arg = M_CheckParm ("-weaponshot");
+	if (arg && arg+1 >= myargc) arg = 0;
+	s = M_CheckParm ("-weaponshotevery");
+	if (s && s+1 < myargc && atoi (myargv[s+1]) > 0) every = atoi (myargv[s+1]);
+    }
+    if (!arg || player != &players[consoleplayer]) return;
+    at = M_CheckParm ("-weaponshotat");
+    if (!placed && at && at+3 < myargc && player->mo)
+    {
+	placed = 1;
+	P_TeleportMove (player->mo, atoi (myargv[at+1])<<FRACBITS, atoi (myargv[at+2])<<FRACBITS);
+	player->mo->z = player->mo->floorz;
+	player->mo->angle = (angle_t)atoi (myargv[at+3])*(ANG45/45);
+    }
+    list = myargv[arg+1];
+    count = (int)(strlen (list)+1)/3;
+    if (count < 1) return;
+    shot = leveltime/every;
+    if (shot >= count) shot = count-1;
+    weapon = list[shot*3]-'0';
+    frame = toupper (list[shot*3+1])-'A';
+    if (weapon < 0 || weapon >= NUMWEAPONS) return;
+    player->weaponowned[weapon] = true;
+    player->readyweapon = weapon;
+    player->pendingweapon = wp_nochange;
+    for (s = 0; s < NUMAMMO; s++) player->ammo[s] = player->maxammo[s];
+    sprite = states[weaponinfo[weapon].readystate].sprite;
+    for (s = 0; s < NUMSTATES; s++)
+    {
+	if (states[s].sprite == sprite && (states[s].frame&FF_FRAMEMASK) == frame)
+	{
+	    psp = &player->psprites[ps_weapon];
+	    psp->state = &states[s];
+	    psp->tics = -1;
+	    psp->sx = states[s].misc1 ? states[s].misc1<<FRACBITS : FRACUNIT;
+	    psp->sy = states[s].misc2 ? states[s].misc2<<FRACBITS : WEAPONTOP;
+	    player->psprites[ps_flash].state = NULL;
+	    return;
+	}
+    }
 }
 
 

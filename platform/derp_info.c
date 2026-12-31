@@ -29,6 +29,7 @@ void DerpInfo_Unset(derp_map *map)
     map->phobos = -1; map->gravity = -1; map->windAmount = -1;
     map->library = -1;
     map->farFogNear = map->farFogFar = -1; map->farFogColor = -1;
+    map->airRooms = map->airOutside = -1;
     map->mirrors = 0;
     memset(map->hourSun, 0, sizeof map->hourSun);
     map->time = 0;
@@ -48,6 +49,7 @@ void DerpInfo_Over(derp_map *under, const derp_map *over)
     if (over->library >= 0) under->library = over->library;
     if (over->farFogNear >= 0 || over->farFogFar >= 0) { under->farFogNear = over->farFogNear; under->farFogFar = over->farFogFar; }
     if (over->farFogColor >= 0) under->farFogColor = over->farFogColor;
+    if (over->airRooms >= 0) { under->airRooms = over->airRooms; under->airOutside = over->airOutside; }
     if (over->mirrors > 0) { under->mirrors = over->mirrors; memcpy(under->mirror, over->mirror, sizeof under->mirror); }
     for (i = 0; i < 7; ++i)
         if (over->hourSun[i]) {
@@ -219,6 +221,15 @@ static int apply(const char *key, char values[][64], int count, derp_map *map)
     if (same(key, "library")) {
         if (count != 1 || !flag(values[0], &on)) return 0;
         map->library = on;
+        return 1;
+    }
+    if (same(key, "air")) {
+        /* air = rooms[, outside]: map units after which half the light is gone; one value lays the
+           open air twice as far, as the game's own does; none clears it. */
+        if (count == 1 && same(values[0], "none")) { map->airRooms = map->airOutside = 0; return 1; }
+        if (count < 1 || count > 2 || !number(values[0], &a) || a <= 0) return 0;
+        if (count == 2 && (!number(values[1], &b) || b <= 0)) return 0;
+        map->airRooms = a; map->airOutside = count == 2 ? b : 2 * a;
         return 1;
     }
     if (same(key, "farfog")) {

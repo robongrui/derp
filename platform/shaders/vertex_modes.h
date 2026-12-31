@@ -7,6 +7,7 @@
 #define MODE_SPRITE          2u    // a sprite: clamped texels, drawn after the opaque world
 #define MODE_SUNBEAM         2u    // mist pass only: a sunbeam ribbon, not a mist layer
 #define MODE_MIST_OUTSIDE    4u    // mist pass only: a mist layer out under the sky (a blizzard whites it out from anywhere)
+#define MODE_SUNBEAM_SMOOTH  4u    // mist pass only, with MODE_SUNBEAM: a lighthouse's beam (scene3d/lighthouse.cpp), smooth, no steps
 #define MODE_PARTICLE_OUTSIDE 4u   // particle pass only: out under the sky, where the outdoor haze takes it as it takes the walls
 #define MODE_PARTICLE_DAYLIT 8u    // particle pass only: weather (rain, snow, sand, ash), lit by daylight: drawn at its scale as the sky is
 #define MODE_LAMP_SHEET      16u   // particle pass only: a card of rain round a lamp (scene3d/lamp_sheets.cpp, lamp_sheet.glsl)

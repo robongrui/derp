@@ -50,6 +50,7 @@ typedef struct {
     int library;          /* -1 unset; 1 the map is episode 0.5's library corridor (p_library.h) */
     float farFogNear, farFogFar; /* -1 unset; a distance fog as in Turok: clear to near, solid from far (map units) */
     int farFogColor;      /* -1 unset; its colour, 0xRRGGBB */
+    float airRooms, airOutside; /* -1 unset; the air's haze: map units after which half the light is gone in the rooms and out under the sky; 0 clear (air = none) */
     int mirrors;          /* wall mirrors, each mirror line adding one (none: no more) */
     float mirror[DERP_MIRRORS][6]; /* x1, y1, x2, y2 along the wall, facing the right side; bottom, top */
     /* sun.<hour>: the sun at one of F4's hours, by climate_rules.h's

@@ -49,6 +49,7 @@ void I_Render3DSunAim(int back) {
     float angle=wrapped(std::round(degrees((float)player.mo->angle*(float)(2*doomPi/4294967296.0))));
     float height=std::clamp(std::round(degrees(tourpitch)),1.0f,89.0f);
     if(hour==TIME_NIGHT) {say("no sun at night: pick another hour in F4");return;}
+    if(skyPlacesSun()) {say("this sky's sun is where its planet's light says: it stays there");return;}
     if(back) {
 #ifdef DOOM_DEVTOOLS
         if(devSunHold(hour,true,angle,height))return;

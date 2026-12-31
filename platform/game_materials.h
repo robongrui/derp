@@ -31,6 +31,9 @@ int Game_WornPlate(const char *name, int flat);
 /* Grey concrete where gloss comes from the palette ramps (Game_SurfaceGloss
    0), which read grey as metal: these stay nearly matte, as stone. */
 int Game_MatteTexture(const char *name, int flat);
+/* Glazed tile mosaics: a smooth glaze over the picture, glossy whatever the
+   colour beneath (games with Game_SurfaceGloss only). */
+int Game_GlazedTexture(const char *name, int flat);
 /* Floors hot enough for heat haze. */
 int Game_HotFlat(const char *name);
 /* Sector specials that hurt whoever stands there (toxic mist). */

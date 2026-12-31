@@ -36,6 +36,10 @@ float shownThroughWeather(bool outside) {
     return shown;
 }
 void main() {
+    // The sky (blend below 0: gpu3d/frame.cpp's drawBloom) hides the glow behind it and leaves alpha
+    // at 0, as where nothing is drawn; the world and the weapon leave 1. The eye's meter reads that
+    // alpha to weigh the world alone (frame.cpp's meterQueue).
+    if(blend<0.0) {outColor=vec4(0);return;}
     bool sprite=(vMode&MODE_SPRITE)!=0u;
     vec4 color=indexed(image,palette,vUV,false,!sprite);
     if(blend>0.0) color=mix(color,indexed(nextImage,palette,vUV,false,true),blend);

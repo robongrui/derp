@@ -149,7 +149,7 @@ bool headBurstCard(HeadBurst &b,int tic,float x,float y,float z,RagdollCard &car
         static const byte *palette=nullptr,*colormap=nullptr;
         static byte reds[4];
         if(!palette) {
-            palette=(const byte*)W_CacheLumpName((char*)"PLAYPAL",PU_STATIC);colormap=(const byte*)W_CacheLumpName((char*)"COLORMAP",PU_STATIC);
+            palette=playpal();colormap=lightTables();   // copies: the zone moves cached lumps (lightTables)
             reds[0]=nearest(palette,30,4,4);reds[1]=nearest(palette,140,8,8);reds[2]=nearest(palette,196,56,48);reds[3]=nearest(palette,84,10,8);
         }
         std::vector<byte> pixels((size_t)canvas*canvas*2,0);

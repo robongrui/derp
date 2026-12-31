@@ -20,7 +20,8 @@ layout(set=2,binding=9) uniform sampler2D barGlassImage;
 // hdr: the display's encoding and headroom (hdr_output.glsl); panelRect, statsRect, devRect:
 // where the panels lie in screen uv (left, top, width, height; no width: not shown); tint: a
 // palette flash (damage, pickup, radiation suit) as colour and amount, over the whole picture;
-// slow.x: how far into slow motion (slow_motion.c), for its colour pop. bar, barSpan, barSide: the
+// slow.x: how far into slow motion (slow_motion.c), for its colour pop; slow.y: CRT scanlines, the
+// lines down the HUD's height (0 off, 400 VGA, 200 TV; crt_scanlines.glsl). bar, barSpan, barSide: the
 // status bar drawn apart from the HUD's frame (scene3d/status_bar.cpp; overlay_cover.glsl); barGlass:
 // the hourglass's place and size in DOOM pixels from the bar's top left (z 0: none).
 layout(std140,set=3,binding=0) uniform Stretch { vec4 hudRect; vec4 upscale; vec4 hdr; vec4 panelRect; vec4 statsRect; vec4 devRect; vec4 tint; vec4 slow; vec4 bar; vec4 barSpan; vec4 barSide; vec4 barGlass; };
@@ -30,6 +31,7 @@ layout(location=11) flat in float vBloomKept; // screen.vert: what the view's ov
 layout(location=12) flat in float vHdrRoom;   // screen.vert: how much of the headroom the view's overall glow leaves.
 #include "hdr_output.glsl"
 #include "overlay_cover.glsl"
+#include "crt_scanlines.glsl"
 // Phobos (c.phobos.z): frost creeping in over the helmet's visor from its rim, crystals reaching
 // inward unevenly, a Doom pixel at a time; never over the status bar.
 float frostHash(vec2 p) {return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
@@ -126,7 +128,13 @@ void main() {
         vec2 quarter=0.5/vec2(textureSize(bloom,2));
         vec3 wide=textureLod(bloom,vUV,1.0).rgb*0.5+(textureLod(bloom,vUV+quarter,2.0).rgb+textureLod(bloom,vUV-quarter,2.0).rgb+
                   textureLod(bloom,vUV+vec2(quarter.x,-quarter.y),2.0).rgb+textureLod(bloom,vUV+vec2(-quarter.x,quarter.y),2.0).rgb)*0.125;
-        vec3 glow=(textureLod(bloom,vUV,0.0).rgb+0.35*wide)*(1.0-coverage)*0.8;
+        // Denser air, wider halos (the lamps' only glow in the air now, scene3d/lights.cpp's
+        // lampsInAir): the wide part grows with the fog's density past F4 Air's Normal (0.00025,
+        // scene.cpp; at Thick's twice that, three times the 0.35) and a map's own fog (Hexen's fog
+        // maps, c.farFog.w below 0), up to five times. Not the fog weather: its wide halos smeared
+        // the lamps into a blur over the whole view.
+        float thick=clamp(c.fog.x/0.00025-1.0,0.0,1.0)+max(-c.farFog.w,0.0);
+        vec3 glow=(textureLod(bloom,vUV,0.0).rgb+0.35*(1.0+2.0*min(thick,2.0))*wide)*(1.0-coverage)*0.8;
         if(hdr.x>0.5) above+=max(color.rgb+glow*vBloomKept-1.0,0.0)*hdr.w*vHdrRoom;
         color.rgb=1.0-(1.0-color.rgb)*exp(-glow*vBloomKept);
     }
@@ -148,6 +156,8 @@ void main() {
     if(tint.w>0.0) color.rgb=mix(color.rgb,tint.rgb,tint.w);
     if(c.materials.w>0.0) {color.rgb=texelFetch(paletteLUT,ivec3(round(saturate(color.rgb)*31.0)),0).rgb;above=vec3(0);}
     above*=saturate((dot(color.rgb,vec3(0.299,0.587,0.114))+0.01)/(before+0.01));
+    // CRT scanlines over the whole picture, HUD and all; the panels below stay clear of them.
+    if(slow.y>0.0) scanlines(color.rgb,above,slow.y,hudRect);
     // The panels, blended here as SDR blends them, before the encoding: over an HDR swapchain
     // the settings panel's dimming came out a grey veil. What they cover loses its light over white.
     if(devRect.z>0.0) {vec4 o=panelOver(devImage,devRect,false);color.rgb=mix(color.rgb,o.rgb,o.a);above*=1.0-o.a;}

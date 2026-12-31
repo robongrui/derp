@@ -47,7 +47,7 @@ static StaticSample traceStatic(float x,float y,float z,int sector,const BakeMap
     // against a cosine's half).
     if(settings.lightModel==1&&sector>=0&&!flatLightCells.empty()) {
         constexpr int rays=48;
-        auto luma=[](const uint8_t *p){return (0.299f*p[0]+0.587f*p[1]+0.114f*p[2])/255*2;};
+        auto luma=[](const uint8_t *p){return lightBytesLuma(p);};
         for(int k=0;k<rays;++k) {
             float zc=1-2*(k+0.5f)/rays,r=std::sqrt(std::max(0.0f,1-zc*zc)),a=k*2.39996323f;
             float d[3]={r*std::cos(a),r*std::sin(a),zc};
@@ -89,12 +89,17 @@ bool gridLightActive() {
     return settings.gridSpriteLight&&bakedLightsActive&&staticSerial==lightBakeSerial&&!staticGrid.empty();
 }
 StaticCell staticCellAt(const BakeMap &map,int gx,int gy) {
-    StaticCell cell;
     float x=mapOrigin[0]+(gx+0.5f)*staticCell,y=mapOrigin[1]+(gy+0.5f)*staticCell;
     int cx=std::clamp((int)std::floor((x-mapOrigin[0])/mapCell),0,mapWidth-1);
     int cy=std::clamp((int)std::floor((y-mapOrigin[1])/mapCell),0,mapHeight-1);
     int sector=seamCells[(size_t)cy*mapWidth+cx].own;
-    if(sector==noSector)return cell;
+    if(sector==noSector)return {};
+    return staticCellAtPoint(map,x,y,sector);
+}
+// A cell's two samples at (x,y) in sector, as the grid takes them; also a decoration's own
+// (decoration_light.cpp).
+StaticCell staticCellAtPoint(const BakeMap &map,float x,float y,int sector) {
+    StaticCell cell;
     const BakeSector &s=map.sectors[sector];
     if(s.ceiling-s.floor<16)return cell;
     cell.used=true;
@@ -126,12 +131,25 @@ void bakeStaticGrid() {
         bakeCacheKeep(LoadStage::Grid);
     }
     fprintf(stderr,"3D light grid: %zu cells of %dx%d, baked in %.0f ms.\n",used.load(),staticWidth,staticHeight,(SDL_GetTicksNS()-start)/1e6);
+    bakeDecorationLight();   // after a cache restore too: the decorations' own samples are not kept
 #ifdef DOOM_DEVTOOLS
     // DERP_BAKEDUMP=<file>: the grid as baked into <file>.grid, to hold one bake against another byte for byte.
     if(const char *dump=getenv("DERP_BAKEDUMP"))if(FILE *f=fopen((std::string(dump)+".grid").c_str(),"wb")) {
         fwrite(staticGrid.data(),sizeof(StaticCell),staticGrid.size(),f);fclose(f);
     }
 #endif
+}
+// One cell's light at height z, between its two samples; the flicker group
+// and the shadow light are the nearer sample's.
+StaticSample cellStatic(const StaticCell &cell,float z) {
+    StaticSample p;
+    float t=cell.high>cell.low?std::clamp((z-cell.low)/(cell.high-cell.low),0.0f,1.0f):0;
+    const StaticSample &a=cell.at[0],&b=cell.at[1];
+    for(int c=0;c<3;++c) {p.color[c]=a.color[c]+(b.color[c]-a.color[c])*t;p.towards[c]=a.towards[c]+(b.towards[c]-a.towards[c])*t;p.sky[c]=a.sky[c]+(b.sky[c]-a.sky[c])*t;p.glow[c]=a.glow[c]+(b.glow[c]-a.glow[c])*t;p.cast[c]=a.cast[c]+(b.cast[c]-a.cast[c])*t;p.lampWay[c]=a.lampWay[c]+(b.lampWay[c]-a.lampWay[c])*t;}
+    p.amount=a.amount+(b.amount-a.amount)*t;p.pool=a.pool+(b.pool-a.pool)*t;
+    const StaticSample &nearer=t<0.5f?a:b;
+    p.group=nearer.group;p.groupShare=nearer.groupShare;p.shadow=nearer.shadow;p.shadowAmount=nearer.shadowAmount;
+    return p;
 }
 // The grid's blend at (x,y,z): bilinear over used cells, between each
 // cell's two heights. The flicker group is the heaviest cell's; the shadow
@@ -148,13 +166,8 @@ static StaticSample gridStatic(float x,float y,float z) {
         const StaticCell &cell=staticGrid[(size_t)cy*staticWidth+cx];
         if(!cell.used)continue;
         float w=((k&1)?fx:1-fx)*((k>>1)?fy:1-fy)+1e-4f;
-        float t=cell.high>cell.low?std::clamp((z-cell.low)/(cell.high-cell.low),0.0f,1.0f):0;
-        const StaticSample &a=cell.at[0],&b=cell.at[1];
         StaticSample &p=parts[k];
-        for(int c=0;c<3;++c) {p.color[c]=a.color[c]+(b.color[c]-a.color[c])*t;p.towards[c]=a.towards[c]+(b.towards[c]-a.towards[c])*t;p.sky[c]=a.sky[c]+(b.sky[c]-a.sky[c])*t;p.glow[c]=a.glow[c]+(b.glow[c]-a.glow[c])*t;p.cast[c]=a.cast[c]+(b.cast[c]-a.cast[c])*t;p.lampWay[c]=a.lampWay[c]+(b.lampWay[c]-a.lampWay[c])*t;}
-        p.amount=a.amount+(b.amount-a.amount)*t;p.pool=a.pool+(b.pool-a.pool)*t;
-        const StaticSample &nearer=t<0.5f?a:b;
-        p.group=nearer.group;p.groupShare=nearer.groupShare;p.shadow=nearer.shadow;p.shadowAmount=nearer.shadowAmount;
+        p=cellStatic(cell,z);
         weights[k]=w;total+=w;
         if(w*p.amount>heaviest) {heaviest=w*p.amount;result.group=p.group;}
     }
@@ -203,10 +216,18 @@ static StaticSample tracedStatic(float x,float y,float z,int sector) {
 // Baked light at a thing's center or the eye: the static lights (from the
 // grid when it is on), flickered by group (groupFlicker), plus the bounce
 // between the floor and ceiling below and above it. sample receives the
-// static light's details.
-std::array<float,3> bakedLightAt(float x,float y,float z,const sector_t *sector,StaticSample *sample) {
+// static light's details. A decoration that blocks light takes its own
+// samples, traced past itself: the grid's cells round it lie in its shadow
+// (decoration_light.cpp). Without the grid its trace passes through it.
+std::array<float,3> bakedLightAt(float x,float y,float z,const sector_t *sector,StaticSample *sample,const mobj_t *thing) {
     StaticSample statics;
-    if(bakedLightsActive)statics=gridLightActive()?gridStatic(x,y,z):tracedStatic(x,y,z,(int)(sector-sectors));
+    if(bakedLightsActive) {
+        const int own=thing?bakeThingOf(thing):-1;
+        const StaticCell *cell=own>=0&&gridLightActive()?decorationCell(own):nullptr;
+        if(cell)statics=cellStatic(*cell,z);
+        else if(gridLightActive())statics=gridStatic(x,y,z);
+        else {bakeIgnoreThing=own;statics=tracedStatic(x,y,z,(int)(sector-sectors));bakeIgnoreThing=-1;}
+    }
     std::array<float,3> result=statics.color;
     fillHeadroom(result.data(),lighting(sector));
     if(statics.group) {
@@ -225,8 +246,8 @@ std::array<float,3> bakedLightAt(float x,float y,float z,const sector_t *sector,
             uint8_t mark=flatDirectionCells[4*((2+ceiling)*layer+cell)+3];
             if(mark>=16)shown[ceiling]=1-(mark&15)/15.0f*(1-groupFlicker(mark>>4));
         }
-        for(int c=0;c<3;++c) {
-            statics.bounce[c]=(flatCell(floorBounce,cell)[c]*shown[0]+flatCell(ceilingBounce,cell)[c]*shown[1])/255.0f*bounceStrength;
+        for(int c=0;c<3;++c) {   // the floor's and the ceiling's mean (light_bytes.h)
+            statics.bounce[c]=(lightFromByte(flatCell(floorBounce,cell)[c])*shown[0]+lightFromByte(flatCell(ceilingBounce,cell)[c])*shown[1])*0.5f*bounceStrength;
             result[c]+=statics.bounce[c];
         }
     }

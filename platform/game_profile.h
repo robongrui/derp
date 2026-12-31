@@ -34,7 +34,8 @@ int Game_TakesText(void);
 typedef enum {
     GAME_ACTION_GAME, GAME_ACTION_FLASHLIGHT, GAME_ACTION_SCREENSHOT, GAME_ACTION_STATS,
     GAME_ACTION_FULLSCREEN, GAME_ACTION_CENTER_VIEW, GAME_ACTION_GYRO, GAME_ACTION_SLOW_MOTION,
-    GAME_ACTION_SUN_AIM, GAME_ACTION_SUN_BACK, GAME_ACTION_PRESS
+    GAME_ACTION_SUN_AIM, GAME_ACTION_SUN_BACK,
+    GAME_ACTION_KEEP_CLIMATE, GAME_ACTION_CLIMATE_BACK, GAME_ACTION_PRESS
 } game_action_role;
 typedef struct {
     const char *title, *section;
@@ -145,6 +146,11 @@ int Game_MouthOpen(const struct mobj_s *thing);
 int Game_LookPitch(float *pitch);
 void Game_Look(float delta);
 
+/* Whole-level lighting's bounce takes the textures' mean as drawn, not in
+   linear light (bounce_albedo.cpp): DOOM's dark floors in linear light gave
+   the faces they light almost nothing back. */
+int Game_BounceAsDrawn(void);
+
 /* Sprites the effects borrow artwork from: a sprite number, or -1. */
 typedef enum { GAME_SPRITE_BLOOD, GAME_SPRITE_PUFF, GAME_SPRITE_EXPLOSION, GAME_SPRITE_TORCH } game_sprite_role;
 
@@ -155,6 +161,38 @@ typedef enum { GAME_SPRITE_BLOOD, GAME_SPRITE_PUFF, GAME_SPRITE_EXPLOSION, GAME_
 int Game_Torch(float *flame);
 int Game_Sprite(game_sprite_role role);
 
+/* What the held weapon's artwork is made of, per texel (scene3d/weapon_materials.cpp,
+   weapon.glsl): each material is relit its own way. AUTO is the guess every weapon had
+   before (weapon_lighting.h). Three are resolved at load from where a texel lies: SKINLIKE
+   is SKIN where it touches skin, LEATHER elsewhere (a glove's brown is an arm's shadow
+   brown); GLOVED_IRON and GLOVED_STEEL are LEATHER within a hand's reach of the skin (the
+   glove gripping the haft, painted in the metal's own greys) and the metal beyond it. */
+typedef enum {
+    GAME_WM_AUTO, GAME_WM_OUTLINE, GAME_WM_SKIN, GAME_WM_LEATHER, GAME_WM_IRON, GAME_WM_STEEL,
+    GAME_WM_GOLD, GAME_WM_GLOW, GAME_WM_BONE, GAME_WM_GEM, GAME_WM_ICE, GAME_WM_WOOD, GAME_WM_CLOTH,
+    GAME_WM_STONE, GAME_WM_COUNT, GAME_WM_SKINLIKE = 15, GAME_WM_GLOVED_IRON, GAME_WM_GLOVED_STEEL
+} game_weapon_material;
+/* A box of a frame (lump coordinates, x0,y0 inclusive, x1,y1 exclusive) where the palette
+   entries low-high are material, whatever the table says: what the palette alone cannot tell
+   (the Fighter's glove in the axe's ready frames, painted in the iron's greys, no skin in view
+   for GLOVED_* to measure from). */
+typedef struct { short x0, y0, x1, y1; unsigned char low, high, material; } game_weapon_box;
+/* The materials of a weapon frame (its sprite lump's name, as "FSRDA0") by palette index:
+   fills table[256] with game_weapon_material values and returns 1, or 0 for a weapon the
+   game has no table for (it keeps the automatic look). Asked only for the IWAD's own art.
+   An empty name asks whether the game has tables at all (1 or 0, table untouched). */
+int Game_WeaponMaterials(const char *lump, unsigned char table[256]);
+/* The boxes for a frame (as Game_WeaponMaterials's lump): at most max into boxes; returns how many. */
+int Game_WeaponMaterialBoxes(const char *lump, game_weapon_box *boxes, int max);
+
+/* A floor flowing by its sector special (Heretic's Scroll_* currents): the way the
+   current runs in quarter turns counter-clockwise from east (0 east, 1 north,
+   2 west, 3 south) and how far it has carried the flat at this tic, in whole
+   texels. The flat is turned with the current, its picture's east downstream
+   (flowing-water art is drawn to run east). 0 for a floor that stays (all of
+   DOOM's). sector: its index in sectors[]. */
+int Game_FlatScroll(int sector, int tic, int *turns, int *moved);
+
 /* The status bar's top row in the 320x200 2D layer while it can be drawn apart
    from the rest (F4 Status bar size and width, scene3d/status_bar.cpp): in a
    level, the bar up, nothing else drawn over its rows (a menu reaching down,
@@ -163,6 +201,10 @@ int Game_StatusBarTop(void);
 /* The flat the game fills the screen round a shrunken view with (DOOM's R_FillBackScreen):
    the renderer lays it beside a full-width status bar. */
 const char *Game_BorderFlat(void);
+/* How far the weapon goes down, in 320x200 rows, while the view fills the screen. Heretic's
+   frames end where its bar begins, so Raven lowers them for the full-screen view (PSpriteSY
+   in R_DrawPSprite); DOOM's reach the screen's bottom as they are: 0. */
+float Game_FullScreenWeaponDrop(void);
 
 /* Slow motion's price (DOOM's Authored: p_focus.c, PLAN-shootslide.md; other games: none).
    Rules: slow motion has a meter here (the right mouse button is the game's then). Costs: it is
@@ -195,7 +237,8 @@ typedef enum {
     GAME_EFFECT_TUNED_MOVEMENT,   /* DERP's tighter player movement (else the game's own) */
     GAME_EFFECT_MONSTER_BLOOD,    /* blood coloured by the monster (Game_BloodTint) */
     GAME_EFFECT_RANDOM_PITCH,     /* a switch for the pitch wobble (else the game's own stays) */
-    GAME_EFFECT_SLIME_BARRELS     /* the green slime painted on a barrel's top glows (images.cpp spriteSlime) */
+    GAME_EFFECT_SLIME_BARRELS,    /* the green slime painted on a barrel's top glows (images.cpp spriteSlime) */
+    GAME_EFFECT_RAGDOLLS          /* bodies that fall by joints: procedural falls, ragdolls, gore's cut dolls, soft balls */
 } game_effect;
 int Game_HasEffect(game_effect effect);
 /* Effects start a little higher or lower each time. */
@@ -275,6 +318,15 @@ int Game_HeroLight(void);
    0 where none. */
 int Game_SectorWind(int special, float *east, float *north);
 
+/* Whether a line special builds stairs (EV_BuildStairs): its tagged sector
+   rises, then step after step across the lines each fronts, while the next
+   sector has the same floor flat. */
+int Game_StairSpecial(int special);
+/* Whether a line special with a tag can move the floors or ceilings of the
+   sectors it names: not teleports (the tag names where they arrive) or
+   light changes. */
+int Game_SpecialMoves(int special);
+
 /* Decorations that light the room although their artwork isn't drawn
    fullbright (Heretic's chandeliers and serpent torches), by sprite number.
    Fullbright decorations light the room anyway. */
@@ -330,6 +382,14 @@ int Game_AiActive(void);
    boots at all), decompression's push (0 off, 1 gentle, 2 real), the guns' recoil. */
 void Game_SetPhobosRules(int player, int enemies, int air, int recoil);
 int Game_Phobos(void);
+/* The level lies on the sea floor under a glass dome (Heretic's third
+   episode, PLAN-heretic-e3-undersea.md): what shows overhead is the sea, so
+   no weather, no hour, no sun disc, light from above. 0 elsewhere. */
+int Game_UnderSea(void);
+/* How strong sunbeams show over open ground (0 none, as DOOM keeps them: beams only where the
+   light comes through a narrow gap). Heretic sets it per episode: under the sea the light
+   through the water hangs in faint shafts over its yards. */
+float Game_OpenGroundRays(void);
 /* How much air sector holds, 0 (vacuum) to 1: what carries sound. Without
    Phobos always 1. */
 float Game_Air(int sector);
@@ -440,6 +500,8 @@ int Game_Carried(const struct mobj_s *thing);
 /* Timing runs (scene3d/relight.cpp's DERP_LIFT): the sectors tagged so go up
    and down for good, as the game's own perpetual lift; 0 when none started. */
 int Game_StartLift(int tag);
+/* DERP_CRUSH: the sectors tagged so crush for good, as a fast crusher line starts them. */
+int Game_StartCrusher(int tag);
 /* Whether the map in play carries things that way (its fixtures, like the
    lamps, standing in for many alike, so they keep no state of their own:
    none are shot out); and a count that grows whenever all round the player

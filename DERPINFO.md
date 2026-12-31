@@ -51,7 +51,7 @@ out anything you don't want to set: DERP works it out as before. `//` and
 
 | Key | Values | What it does |
 |---|---|---|
-| `weather` | `none`, `rain`, `snow`, `nukage`, `sand`, `ash`, `fog`, `dryice` | What falls under the sky. `sand` is a sandstorm blown along the ground; `ash` falls as from an eruption, dark grey with a few glowing embers. `fog` lies instead: it pools in the low ground outside and the drafts carry it into the rooms; `dryice` lies as on a colder world: a low white layer outside that pours off ledges and fills pits, under a clear sky; indoors it only streams along the drafts. `nukage` is rain in your nukage's colour that hurts everything alive under the open sky, or where it blows in at a broken window, 2 every 32 tics, gentler than a nukage floor (a radiation suit protects the player). It slowly eats the monsters away where its drops land, and melts their corpses away. |
+| `weather` | `none`, `rain`, `snow`, `nukage`, `sand`, `ash`, `fog`, `dryice`, `firestorm` | What falls under the sky. `sand` is a sandstorm blown along the ground; `ash` falls as from an eruption, dark grey with a few glowing embers. `firestorm` is the air over a burning city: sparks on the wind, black soot and smoke lit orange from below. `fog` is a thick fog in the open air, less than half as thick in the rooms; `dryice` lies as on a colder world: a low white layer outside that pours off ledges and fills pits, under a clear sky; indoors it only streams along the drafts. `nukage` is rain in your nukage's colour that hurts everything alive under the open sky, or where it blows in at a broken window, 2 every 32 tics, gentler than a nukage floor (a radiation suit protects the player). It slowly eats the monsters away where its drops land, and melts their corpses away. |
 | `weatheramount` | `0` to `1` | How hard it rains, or how thick the snow, sand, ash or fog. `1` is a downpour. |
 | `wind` | degrees | Where the wind blows *to*, as your editor shows thing angles: `0` east, `90` north, `180` west, `270` south. Rain and snow slant with it, and broken windows facing it let weather in. |
 | `windamount` | `0` to `1` | How hard the wind blows: `0` still air, `0.5` a steady breeze (about what DERP picks when you leave it out), `1` a gale. In still air rain and snow fall straight down, nothing blows in at a window and the air in the buildings doesn't move; the harder it blows, the flatter they slant, the further they drift in under roofs and through broken windows, and the stronger the drafts through the rooms (and the colder they get in snow). |
@@ -64,6 +64,7 @@ out anything you don't want to set: DERP works it out as before. `//` and
 | `gravity` | `0` and up, in g | With `phobos = true`: how hard things fall, in Earth gravities. `0` weightless, `0.00058` Phobos (the default), `0.165` the Moon, `0.38` Mars. Doom's own fall is about `3.9`, the most it takes. |
 | `farfog` | near, far | A distance fog as in Turok: everything is clear up to *near* map units away, fades into the fog colour, and is solid from *far* on; behind it all is the fog colour, and what is wholly past *far* may not be drawn. `none` turns it off. |
 | `farfogcolor` | `RRGGBB` | The far fog's colour in hex, as `2E271F` (dark dust). Without it, near black. |
+| `air` | rooms[, outside] | How thick the haze in the air lies (with Atmospheric fog on and F4's Air at Map's own): the map units after which half the light is gone, in the rooms and out under the sky. One value lays the open air twice as far. `none` clears it; liquids keep their mist. Without it, F4's Normal: 2770, 5550. Thicker air also widens the lamps' halos. |
 | `mirror` | x1, y1, x2, y2, bottom, top | A wall mirror: silvered glass along a wall from (x1, y1) to (x2, y2), facing that line's right side as a linedef's front does, from *bottom* to *top* above the map's zero. It shows the world and everyone in it, the player included (with "Window glass" and "Glass reflections" on), while it is near and in view. Each `mirror` line adds one, up to 8; `none` drops those before it. |
 | `library` | `true`, `false` | Reserved for episode 0.5, SCP_7179_B. Leave it out. |
 
@@ -76,8 +77,21 @@ save folder. At the map's own hour that's `sun = angle, height`; with a *Time of
 day* picked in F4 it's that hour's `sun.dusk = ...`, so each hour can have its
 own. **Y** (*Sun back*) takes the line for this map and hour out again.
 
+## Keeping a map's weather
+
+Pick the weather, its amount, the time of day, the temperature and the wind in
+F4 as you like them for the map you're on, then press **;** (*Keep this
+weather* in F4's Bindings). The choices are written to `derpinfo.txt` as this
+map's `weather`, `weatheramount`, `time`, `temperature`, `wind` and
+`windamount`, and F4's weather rows go back to *Map's own*: the map keeps the
+look, every other map has its own again. With *Random* picked it keeps this
+map's roll. **'** (*Map's weather back*) takes those lines for this map out
+again; the sun's stay (*Sun back* has those).
+
+## Your own derpinfo.txt
+
 `derpinfo.txt` is your own DERPINFO, in the same words as the lump, read after
-every WAD's, so it wins over them all. Players can keep their sun there; mappers
+every WAD's, so it wins over them all. Players can keep their sun and weather there; mappers
 can copy the lines into their WAD's `DERPINFO` as they are. You can edit the
 file by hand too: the game only touches the lines it writes.
 

@@ -30,10 +30,14 @@ const WeatherKind dryWeather={"dry",4.5f,6,8,false,dryGround,nullptr,nullptr};
 // and wind let it: climate.cpp), then one choice per kind from Rain on.
 Weather falling() {
     if(Game_Phobos()) return WEATHER_NONE;   // no air on Phobos: nothing falls from its sky
+    if(Game_UnderSea()) return WEATHER_NONE; // the sea over the dome (Game_UnderSea): nothing falls, whatever is picked
     if(!levelSky) return WEATHER_NONE;       // no sky, no outside (the library): no weather
     Weather kind=WEATHER_NONE;
     if(climateNow().weather>=2&&climateNow().weather-1<WEATHER_KINDS) kind=(Weather)(climateNow().weather-1);
     else if(climateNow().weather==1&&mapInfo().weather>=0&&mapInfo().weather<WEATHER_KINDS) kind=(Weather)mapInfo().weather;
+    // Open space with its planet (sky_planet.cpp): nothing falls out of it unless the player picks it.
+    // Asked before the city: its stars pass for lit windows (BTSX MAP01 got a firestorm's ash).
+    else if(climateNow().weather==1&&skyHasPlanet()) kind=WEATHER_NONE;
     // A burning city's own weather is its firestorm (with sky depth, which
     // builds the city: sky_city.cpp).
     else if(climateNow().weather==1&&settings.skyLayers&&skyIsCity()) kind=WEATHER_FIRESTORM;
@@ -647,6 +651,8 @@ float skyFallTop(const sector_t &sector,float above) {
 
 void buildWeather(const Uniforms &camera) {
     lampSheetVertices.clear();
+    // Under the sea nothing falls but now and then a drop off the dome (rain.cpp).
+    if(Game_UnderSea()&&camera.effects[2]==0&&!seamCells.empty()&&levelSerial==r_levelserial)buildCondensation(camera);
     if(fallNow<=0.01f||camera.effects[2]!=0||seamCells.empty()||levelSerial!=r_levelserial||!climateNow().weather) return;
     findOpenSkyTops();
     gatherWeatherLamps(camera);   // the lamps near the eye, once a tic (weather_lamps.cpp)
@@ -673,7 +679,7 @@ std::array<float,3> weatherColor(const sector_t &sector,float x,float y,float z,
         int cy=std::clamp((int)std::floor((y-mapOrigin[1])/mapCell),0,mapHeight-1);
         const uint8_t *baked=flatCell(floorLight,(size_t)cy*mapWidth+cx);
         float near=1-0.85f*std::clamp((z-floorZ(&sector))/128,0.0f,1.0f);
-        for(int c=0;c<3;++c)glow[c]=baked[c]/255.0f*2*near;
+        lightFromBytes(baked,glow);for(float &c:glow)c*=near;
     }
     float peak=std::max({glow[0],glow[1],glow[2]}),share=peak>0.01f?std::min(1.0f,peak/(peak+light*0.5f)):0;
     // In the flashlight's beam it lights up in the lamp's colour (beam_air.cpp).

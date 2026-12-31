@@ -91,6 +91,8 @@ vec3 space(vec3 ray,vec3 sunWay,out bool behindMars) {
 #include "sky/city.glsl"
 #include "sky/hell.glsl"
 #include "sky/spire.glsl"
+#include "sky/dome_frame.glsl"
+#include "sky/sea.glsl"
 #include "sky/trees.glsl"
 #include "sky/rays.glsl"
 #include "sky/sheet_cells.glsl"
@@ -100,6 +102,9 @@ vec3 space(vec3 ray,vec3 sunWay,out bool behindMars) {
 #include "sky/sand.glsl"
 #include "sky/ash.glsl"
 #include "sky/firestorm.glsl"
+#include "sky/space.glsl"
+#include "sky/planet.glsl"
+#include "sky/ridge.glsl"
 // The sky's own low-row color, the tint of air at the horizon.
 vec3 skyLow(vec2 size) {
     vec3 low=vec3(0);
@@ -137,8 +142,11 @@ void main() {
     // painted top edge stays near 46 degrees up.
     float angle=atan(ray.y,ray.x);
     float rise=ray.z/max(length(ray.xy),1e-4);
-    float v=skyHorizon()-rise*skyScale();
-    vec2 uv=vec2(-angle/6.2831853*size.x*4.0,clamp(v,0.001,0.999)*size.y);
+    // The plain painting by its own rows (skyRows: a tall DOOM sky at vanilla's proportions).
+    float v=c.skyLayers.w>0.0?skyHorizon()-rise*skyScale():c.skyRows.x-rise*c.skyRows.y;
+    // 1024 texels a turn whatever the width, as vanilla's ANGLETOSKYSHIFT: a 256-wide sky
+    // repeats four times, a 1024-wide panorama (BTSX) shows once.
+    vec2 uv=vec2(-angle/6.2831853*1024.0,clamp(v,0.001,0.999)*size.y);
     bool filtered=c.effects.x>0.0;
     if(c.phobos.x>0.0) {
         vec3 sunWay=vec3(cos(c.fx2.z)*cos(c.outdoor.w),sin(c.fx2.z)*cos(c.outdoor.w),sin(c.outdoor.w));
@@ -163,7 +171,9 @@ void main() {
     // texture rows so the top and bottom don't wrap into each other.
     vec4 color;
     float towerDistance=1e30;   // sky depth: how far along the ray its towers stand
-    if(c.skyLayers.w>0.0) {
+    if(spaceOn()) {
+        color=vec4(spaceSky(ray),1.0);   // open space recreated (sky/space.glsl)
+    } else if(c.skyLayers.w>0.0) {
         color=vec4(skyDepth(ray,vec2(uv.x,v*float(depthSize().y)),towerDistance),1.0);
         // Under heavy weather everything out there loses its light: dark cloud
         // over bright mountains read as a cutout.
@@ -176,7 +186,12 @@ void main() {
             soft+=indexed(image,palette,vec2(uv.x+o.x,clamp(uv.y+o.y,0.5,size.y-0.5)),filtered,true).rgb;
         }
         color.rgb=mix(color.rgb,soft/4.0,0.6);
+        if(planetOn())color.rgb=planetFill(uv,color.rgb,filtered);   // the painted planet taken out
     }
+    // (its rows unclamped: E2's red planet reaches past the painting's top edge, and clamped it was cut flat)
+    if(planetOn()&&!spaceBehind())color.rgb=skyPlanetOver(vec2(uv.x,v*size.y),ray,color.rgb);   // (behind E2's towers it is drawn behind them: sky/ridge.glsl's spaceBackdrop)   // and drawn as a real one (sky/planet.glsl)
+    if(ridgeOn())color.rgb=ridgeOver(color.rgb,uv.x,rise);   // BTSX E2's ridge in front of it all (sky/ridge.glsl)
+    if(spaceOn()||spaceBehind())color.rgb=spaceAir(color.rgb,ray);   // seen through the level's air
     vec3 low=skyLow(size);
     // Aerial perspective: contrast and saturation fall toward the horizon,
     // pulled toward a grey-tinted mix of that low color. Restrained overall.
@@ -188,8 +203,9 @@ void main() {
     // High-altitude haze in the sky's own upper-row color hides the clamped,
     // stretched top rows. It begins just above the frame top when looking
     // level and is opaque a little past the painted edge. Sky depth's sky
-    // goes on above the painting itself (sky/depth.glsl's depthSky).
-    float high=c.skyLayers.w>0.0?0.0:smoothstep(0.12,-0.08,v);
+    // goes on above the painting itself (sky/depth.glsl's depthSky), and so does
+    // recreated space (sky/space.glsl).
+    float high=c.skyLayers.w>0.0||spaceOn()?0.0:smoothstep(0.12,-0.08,v);
     if(high>0.0) {
         vec3 cap=vec3(0);
         for(int i=0;i<8;++i)
@@ -245,7 +261,7 @@ void main() {
             color.rgb=volumeScud(color.rgb,ray,towerDistance);
             if(treeSky())color.rgb=treeHorizon(color.rgb,ray);   // the painting's foot, trees and mist, under the clouds
         } else if(hellSky()) color.rgb=hellSmoke(color.rgb,ray,towerDistance);   // hell's own: smoke, no fair-weather cloud
-        else {
+        else if(!domeSky()&&!spaceBehind()) {   // under the sea (sky/dome_frame.glsl) no cloud: the bands are water; none in space either
             color.rgb=cirrusOver(color.rgb,ray,towerDistance);   // the high layer, under the deck
             color.rgb=deckOver(color.rgb,ray,towerDistance,hazeColor(depthSize()));
         }
@@ -263,6 +279,8 @@ void main() {
 #ifdef SKY_BAKE
     outColor=vec4(color.rgb,1.0);
 #else
+    // Under the sea: the sea past the dome's glass (sky/sea.glsl), live as it moves, cached sky or not.
+    color.rgb=seaOver(color.rgb,ray,v,size);
     // Far weather (sky/*.glsl, a file a kind): its sheets past the map's
     // sky, and the haze sand and ash raise over it. Snow brightens the sky
     // behind its flakes; rain, sand and ash take the colour of the eye's
@@ -300,7 +318,7 @@ void main() {
         color.rgb=mix(color.rgb,c.weatherTint.rgb*max(dot(color.rgb,vec3(0.3,0.59,0.11))*1.6,0.1),0.35*saturate(c.weather.x*1.25)*above);
     // An episode whose outdoors lie dark (Game_Mood) dims its sky with them,
     // and its hour can tint it.
-    color.rgb*=c.mood.x*c.mood.yzw;
+    color.rgb*=(spaceOn()||spaceBehind()?1.0:c.mood.x)*c.mood.yzw;   // space glows by itself: the eclipse darkens the level, not it
     // Night is darker over a sky of its own than the mood alone makes it: half
     // of a painted day is still day. A red sky is lit by what burns, not the sun:
     // it stays, deep, and the night's blue doesn't get to kill it.
@@ -322,9 +340,13 @@ void main() {
         for(int i=0;i<8;++i) lit+=beamAir(c.eye.xyz+ray*reach*(float(i)+0.5)/8.0);
         color.rgb+=beamGlow(reach,lit/8.0*c.climate.w)*above;
     }
-    vec4 fog=fogAlong(c.eye.xyz+ray*2000.0);
+    vec4 fog=fogAlong(c.eye.xyz+ray*2000.0,c.air.x);   // the open air's (c.air.x: scene.cpp)
+    // Lit haze (lighting.glsl): the air takes the light, and over the sky that is the sky's own, so
+    // the sky fades toward itself (no dark grey at the horizon behind the lit walls).
+    fog.rgb=mix(fog.rgb,color.rgb*(1.0-fog.a),litHaze());
     float day=max(c.phobos.w,1.0);   // the sky is daylight: at its scale (common.glsl)
     color.rgb=(color.rgb*fog.a+fog.rgb+(c.haze.rgb-fogHaze(c.fx.yzw))*(1.0-fog.a)*weatherAir()*above)*c.fx.x*day;   // the weather's air (lighting.glsl)
+    color.rgb=mix(c.bankColor.rgb*c.fx.x*day,color.rgb,fogWeatherThrough(2000.0));   // the fog weather: the sky as 2000 units of it
     // The fog bank (fog_bank.glsl) hides the sky: fog in a pall overhead in
     // its colour as the open air lights it (c.bankColor), and the bank itself
     // thickening to the horizon, smooth; dry ice only where its layer comes
@@ -343,10 +365,10 @@ void main() {
         if(c.weather.w==WEATHER_DRY_ICE) fogged=floor(fogged*16.0+0.5)/16.0;
         color.rgb=mix(color.rgb,c.bankColor.rgb*c.fx.x*day,fogged*above);   // none below the map
     }
-    color.rgb=toneCurve(color.rgb,c.phobos.w,c.shadowSkip.z>0.0);
+    color.rgb=toneCurve(color.rgb,c.phobos.w,c.shadowSkip.z>0.0,EYE_LONGER);
     // What falls far off unfogged and unexposed, as the near ones are drawn.
     // At daylight's scale, exposed and over the tone curve, as the near ones are (flat.frag's MODE_PARTICLE_DAYLIT).
-    vec3 fallen=toneCurve(c.fallColor.rgb*c.fx.x*day,c.phobos.w,c.shadowSkip.z>0.0);
+    vec3 fallen=toneCurve(c.fallColor.rgb*c.fx.x*day,c.phobos.w,c.shadowSkip.z>0.0,EYE_LONGER);
     // Rain has no light of its own: a far streak shows what light lies behind it, a little over
     // twice the sky there and never more than the drops' own colour. By day that is the drops'
     // colour as before. At night the streaks over black sky are all but gone and those before a

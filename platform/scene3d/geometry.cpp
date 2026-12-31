@@ -475,7 +475,9 @@ static void flatGeometry(const std::vector<float> &skyTop,bool storeys,bool copi
                 float z=sectorHeight(sector,ceiling),low=storeyBottoms[sector-sectors];
                 if(z<low-0.5f||z>low+storeyHeight+0.5f) continue;
             }
-            int flat=ceiling?sector->ceilingpic:sector->floorpic;
+            // A fake flat shows its neighbour's (fake_flats.cpp); sectorHeight puts it at its height.
+            const sector_t *shown=drawnFlatSector(sector,ceiling);
+            int flat=ceiling?shown->ceilingpic:shown->floorpic;
             if(flat==skyflatnum) {
                 float z=ceiling?skyTop[sector-sectors]:floorZ(sector);
                 for(size_t n=1;n+1<poly.size();++n) for(Point p:{poly[0],poly[n],poly[n+1]}) skyVertices.push_back({p.x,p.y,z});
@@ -486,18 +488,34 @@ static void flatGeometry(const std::vector<float> &skyTop,bool storeys,bool copi
             PoolIce ice=ceiling?PoolIce{}:poolIce(int(sector-sectors));
             bool sheet=ice.ice>=1,still=!sheet&&ice.ice>0;   // under forming ice the liquid stops moving
             // Paint lit as a lamp (lit_paint.cpp) shows its glowing copy.
-            int index=int(sector-sectors);
-            Image &image=sheet?frozenFlat(firstflat+flat,0,8):still?stillFlat(firstflat+flat):sectorFlatImage(index,ceiling);
-            int key=sheet?frozenFlatKey(firstflat+flat,0,8):still?stillFlatKey(firstflat+flat):sectorFlatKey(index,ceiling);
+            int index=int(sector-sectors),look=int(shown-sectors);
+            Image &image=sheet?frozenFlat(firstflat+flat,0,8):still?stillFlat(firstflat+flat):sectorFlatImage(look,ceiling);
+            int key=sheet?frozenFlatKey(firstflat+flat,0,8):still?stillFlatKey(firstflat+flat):sectorFlatKey(look,ceiling);
             float z=sectorHeight(sector,ceiling),light=roomPulse(sector,lighting(sector));
             // MODE_MIRROR_FLOOR: this floor samples the mirrored pass.
             unsigned mirror=reflectionActive&&!ceiling&&sectorMist[sector-sectors].reflective&&std::abs(z-reflectionPlane)<0.5f?MODE_MIRROR_FLOOR:0;
 
             auto &out=batches[key];size_t first=out.size();
             if(sheet)mirror=0;
-            if(!addBrokenFlat(out,i,int(sector-sectors),ceiling,image,z,light,mirror|sectorMode(sector)))
+            // Moving water on the flow grid (water_flow.cpp): the shader carries the flat along it.
+            bool flowing=!ceiling&&!storeys&&ice.ice<=0&&addFlowingFloor(out,i,z,light,mirror|sectorMode(sector),liquidLook(flat)==LIQUID_LOOK_WATER);
+            if(!flowing&&!addBrokenFlat(out,i,int(sector-sectors),ceiling,image,z,light,mirror|sectorMode(sector)))
                 for(size_t n=1;n+1<poly.size();++n) for(Point p:{poly[0],poly[n],poly[n+1]})
                     out.push_back({p.x,p.y,z,p.x,-p.y,light,mirror|sectorMode(sector)});
+            // A floor the current carries (Game_FlatScroll: Heretic's flowing water and lava; or
+            // one water_flow.cpp infers for water that feeds or is fed by a fall), a whole texel
+            // at a time with the tics; ice holds it still. The flat is turned with the current,
+            // its picture's east (u) downstream: u along the flow, v across.
+            float dx,dy,moved;
+            if(!flowing&&!ceiling&&ice.ice<=0&&waterCurrent(index,leveltime,dx,dy,moved)) {
+                // Flowing water takes a sheen instead of the mirror: green -1 says so (flowSheen, world.frag).
+                bool water=liquidLook(flat)==LIQUID_LOOK_WATER;
+                for(size_t n=first;n<out.size();++n) {
+                    float x=out[n].x,y=out[n].y;
+                    out[n].u=x*dx+y*dy-moved;out[n].v=x*dy-y*dx;
+                    if(water)out[n].green=-1;
+                }
+            }
             lampGlow(out,first,sector,image);
             // The ice sheet: how far it has formed, its glow left and how grey it has gone in
             // vTint (world.frag); while it closes, laid just over the churning liquid.
@@ -593,6 +611,7 @@ static void wallGeometry(const Uniforms &camera,const std::vector<float> &skyTop
             if(!back) {
                 float anchor=ceil;
                 if(s.midtexture && (line.flags&ML_DONTPEGBOTTOM)) anchor=floor+units(textureheight[s.midtexture]);
+                anchor-=waterFallSlide(i,side,leveltime);   // falling water slides down (water_flow.cpp)
                 addWall(line,side,a,b,floor,ceil,s.midtexture,anchor+row,light,facing,0);
             } else {
                 float bf=floorZ(back),bc=ceilZ(back);
@@ -603,8 +622,12 @@ static void wallGeometry(const Uniforms &camera,const std::vector<float> &skyTop
                     addWall(line,side,a,b,std::max(bc,floor),ceil,tex,anchor+row,light,facing,1);
                 }
                 if(bf>floor) {
-                    float anchor=(line.flags&ML_DONTPEGBOTTOM)?ceil:bf;
+                    float anchor=((line.flags&ML_DONTPEGBOTTOM)?ceil:bf)-waterFallSlide(i,side,leveltime);
                     addWall(line,side,a,b,floor,std::min(bf,ceil),s.bottomtexture?s.bottomtexture:missingFill(line,side,true),anchor+row,light,facing,2);
+                    // Water pouring over this step (water_lips.cpp): its top shows from the step above,
+                    // where this side faces away, so it goes in while either side is in view.
+                    if(shownSides.empty()||shownSides[2*(size_t)i]||shownSides[2*(size_t)i+1])
+                        addWaterLip(line,side,s.bottomtexture,anchor+row,light,(unsigned)i*8u+(unsigned)side*4u+3u);
                 }
                 if(s.midtexture) {
                     int tex=texturetranslation[s.midtexture]; Image &image=wallImage(tex);
@@ -867,7 +890,7 @@ static void addThing(mobj_t *thing,int i,const Uniforms &camera,float fraction,c
     // Static light at the thing's center; with bake-only lights or the
     // grid its strongest light also competes to cast the shadow.
     StaticSample statics;
-    auto baked=bakedLightAt(x,y,z+units(thing->height)*0.5f,&sectors[i],&statics);
+    auto baked=bakedLightAt(x,y,z+units(thing->height)*0.5f,&sectors[i],&statics,thing);
     ShadowLight fixedLight;
     // The light whose shadow volume the thing casts, if any (kind as ShadowVolumeSet's): a ragdoll casts
     // by it below, once its card is drawn.
@@ -1302,6 +1325,7 @@ static void playerShadow(const Uniforms &camera,float fraction) {
 unsigned batchGeneration=0;   // (gpu3d/draw.cpp's drawOpaque)
 void geometry(const Uniforms &camera,float fraction) {
     ++batchGeneration;
+    applyWaterFlow();
     for(auto &batch:batches)batch.second.clear();
     for(auto &batch:shadowBatches)batch.second.clear();
     for(ShadowVolumeSet &set:shadowVolumes) {set.kind=0;set.vertices.clear();}

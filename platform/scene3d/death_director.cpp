@@ -118,8 +118,8 @@ void startDeath(const mobj_t &thing,float dx,float dy,float speed,float side,flo
     // Trial: a fat body on its own death frames (fatFrames), straight to Varied deaths below.
     bool ownFrames=fatFrames()&&Game_BodyFat(thing.type);
     // Gore: a ragdoll with whatever the kill tears off, whatever the Deaths choice;
-    // when it tears nothing off the death is drawn as without gore.
-    const std::vector<GorePellet> *gore=goreOn()&&pellets&&!pellets->empty()?pellets:nullptr;
+    // when it tears nothing off the death is drawn as without gore. A game without bodies on joints (Heretic) cuts none.
+    const std::vector<GorePellet> *gore=goreOn()&&pellets&&!pellets->empty()&&Game_HasEffect(GAME_EFFECT_RAGDOLLS)?pellets:nullptr;
     bool doll=flies&&settings.deathRagdoll&&!ownFrames;
     if(ownFrames)gore=nullptr;
     // A hitscan kill past the gib line (the super shotgun's, mostly): with gore it is taken apart where its

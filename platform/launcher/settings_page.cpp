@@ -25,6 +25,7 @@ int SettingsPage_ReadOnly;
 
 namespace {
 unsigned effects=~0u;      // the shown game's Game_HasEffect answers
+bool weaponTables=true;    // the shown game has weapon material tables (Game_WeaponMaterials): Hexen
 int soundtrackFound[5]={1};
 
 // The handful that matter before starting, shown first (fullscreen is the launcher's own).
@@ -81,6 +82,8 @@ unsigned effectsOf(int program) {
 // take at all (games.c). program -1: every effect and every soundtrack.
 void useGame(int program) {
     effects=program<0?~0u:effectsOf(program);
+    const launcher_program *row=program<0?nullptr:Games_Program(program);
+    weaponTables=!row||!strcmp(row->title,"Hexen");
     unsigned packs=program<0?~0u:Games_ProgramPacks(program);
     soundtrackFound[0]=1;
     soundtrackFound[1]=(packs&GAME_PACK(PACK_PSX))!=0;
@@ -240,6 +243,7 @@ struct Drawer {
 
 // What the table asks of the game and the renderer (see the top of this file).
 extern "C" int Game_HasEffect(game_effect effect) {return (effects>>(unsigned)effect)&1u;}
+extern "C" int Game_WeaponMaterials(const char *lump,unsigned char table[256]) {(void)table;return !lump[0]&&weaponTables;}
 extern "C" int I_SoundtrackFound(int soundtrack) {return soundtrack>=0&&soundtrack<5&&soundtrackFound[soundtrack];}
 // No map in play: Weather's and Time of day's Random show as Random (climate_rules.h).
 namespace doom3d {bool climateRolled(Climate&) {return false;} bool climateHourRolled(int,int&) {return false;}}

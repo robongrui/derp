@@ -28,7 +28,8 @@ int soldierOf(int sprite) {
         const Image &image=lumpImage(lump,false);
         if(image.width!=art.width||image.height!=art.height)break;
         unsigned hash=2166136261u;
-        for(byte b:image.pixels)hash=(hash^b)*16777619u;
+        const byte *pixels=stockArtPixels(image);
+        for(size_t i=0;i<image.pixels.size();++i)hash=(hash^pixels[i])*16777619u;
         if(hash==art.hash)which=n;
     }
     bySprite[sprite]=which;

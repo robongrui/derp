@@ -297,7 +297,7 @@ bool decorationLight(const mobj_t &thing) {
     if(thing.player||(thing.flags&(MF_MISSILE|MF_COUNTKILL|MF_SPECIAL|MF_NOBLOCKMAP)))return false;
     if(Game_DecorationLight(thing.sprite))return true;
     const state_t &spawn=states[thing.info->spawnstate];
-    return (spawn.frame&FF_FULLBRIGHT)&&(thing.frame&FF_FULLBRIGHT);
+    return (spawn.frame&FF_FULLBRIGHT)&&(bakeFrame(thing)&FF_FULLBRIGHT);   // steady: a frame between flames lit no bake
 }
 static bool flameLoops(const mobjinfo_t &info) {
     const state_t &spawn=states[info.spawnstate];
@@ -379,12 +379,26 @@ float groupFlicker(int group) {
 // Size follows the artwork: a candle glows small, a tall torch wide. It
 // shines near the top, or, for art that isn't fullbright, from where its
 // flames are painted (a chandelier's candles sit low under the chain).
-BakeLight decorationSource(const mobj_t &thing) {
-    const auto &frame=sprites[thing.sprite].spriteframes[thing.frame&FF_FRAMEMASK];
+int bakeFrame(const mobj_t &thing) {
+    if(thing.info&&thing.info->spawnstate>0) {
+        const state_t &spawn=states[thing.info->spawnstate];
+        if(spawn.sprite==thing.sprite&&(spawn.frame&FF_FRAMEMASK)<sprites[thing.sprite].numframes)return (int)spawn.frame;
+    }
+    return (int)thing.frame;
+}
+BakeLight decorationSource(const mobj_t &thing,bool steady) {
+    const int shown=steady?bakeFrame(thing):(int)thing.frame;
+    const auto &frame=sprites[thing.sprite].spriteframes[shown&FF_FRAMEMASK];
     const Image &image=lumpImage(firstspritelump+frame.lump[0],false);
     float height=(float)image.height,up=Game_DecorationLight(thing.sprite)?image.glowHeight:0.85f;
-    auto color=frameGlow(thing.sprite,thing.frame);
-    BakeLight light={units(thing.x),units(thing.y),units(thing.z)+height*up,std::clamp(height*4.0f,96.0f,320.0f),
+    auto color=frameGlow(thing.sprite,shown);
+    // From the artwork as it is drawn (geometry.cpp: its foot at z + top offset - height). A sprite
+    // drawn above its thing's place (Heretic's wall torch hangs 48 units up, Doom's floating skull
+    // rock 14) shone from that much below its flame. Art standing on its place, or sunk a few
+    // pixels into the floor as most is, keeps the place it had.
+    float lift=std::max(0.0f,(float)(image.top-image.height)),z=units(thing.z)+lift+height*up;
+    if(lift>0)z=std::min(z,std::max(units(thing.ceilingz)-4,units(thing.z)));
+    BakeLight light={units(thing.x),units(thing.y),z,std::clamp(height*4.0f,96.0f,320.0f),
             std::clamp(height/60.0f,0.6f,1.2f),0.75f,{color[0],color[1],color[2]}};
     // The lamps on posts shine out and not up or down (BakeLight::post); a torch's or a candle's flame all round.
     if(Game_Decoration(thing.sprite)==GAME_DECORATION_LAMP)light.post=1;
@@ -394,6 +408,7 @@ std::vector<StaticFog> staticFog;
 // The carried torch's color: the glow of the game's torch item sprite
 // (Game_Sprite), paled halfway to white like firelight on stone, or a
 // candle's warm white.
+int weaponGlowIndex=-1;
 std::array<float,3> torchColor() {
     int sprite=Game_Sprite(GAME_SPRITE_TORCH);
     if(sprite<0)return {1.0f,0.75f,0.45f};
@@ -417,6 +432,20 @@ void collectFlashes(float fraction,const Uniforms &camera) {
         lightKind=I_RENDER3D_LIGHT_DECORATION;
         appendLight(at[0],at[1],at[2],640,1.0f*(0.7f+0.3f*flame)*(1-0.06f*(hash&3)),torchColor(),nullptr,0.75f);
         lightKind=I_RENDER3D_LIGHT_FLASHLIGHT;
+    }
+    // The held weapon's glow (weapon_materials.cpp): a burning blade, charged mana, lightning
+    // between the hands lights the room as a torch does, as strong as the glow on screen. The
+    // weapon itself takes it as its spill (weapon.glsl), not as a light (weaponGlowIndex).
+    weaponGlowIndex=-1;
+    {
+        float at[3],strength,radius;std::array<float,3> color;
+        if(weaponGlowLight(camera,at,strength,radius,color)) {
+            lightKind=I_RENDER3D_LIGHT_DECORATION;
+            weaponGlowIndex=(int)flashes.count;
+            appendLight(at[0],at[1],at[2],radius,strength,color,nullptr,0.75f);
+            if((int)flashes.count==weaponGlowIndex)weaponGlowIndex=-1;
+            lightKind=I_RENDER3D_LIGHT_FLASHLIGHT;
+        }
     }
     // The flashlight rides at the right shoulder, a little below, right of and
     // behind the eye like Doom 3's, aimed to meet the view 256 units ahead.
@@ -584,6 +613,9 @@ void collectFlashes(float fraction,const Uniforms &camera) {
         const mobj_t &thing=*teleports[n].thing;
         appendLight(units(thing.x),units(thing.y),units(thing.z)+28,320,teleportLight(thing),frameGlow(thing.sprite,thing.frame),&thing,0.75f);
     }
+    // A lighthouse's beams (lighthouse.cpp): lamps, as the decorations' are.
+    lightKind=I_RENDER3D_LIGHT_DECORATION;
+    lighthouseLights();
     lightKind=I_RENDER3D_LIGHT_DOOR;
     doorSpill(camera);
 }
@@ -705,13 +737,32 @@ static void doorSpill(const Uniforms &camera) {
     }
 }
 
+// The lamps' glow in the fog. Four slots for the whole view, picked by the
+// player's place: a lamp came in whole when he stepped within its reach or it
+// beat another for a slot, and the room hazed up at once (PLAN-atmospheric-
+// fog.md). Bloom gives the lamps their halo, blocked by walls and with no
+// slots, so the air keeps only the player's own light (the flashlight, a
+// carried torch) and what flares and goes (shots, blasts, projectiles).
+// Devtools: DERP_LAMPFOG=1 brings the lamps back.
+bool lampsInAir() {
+#ifdef DOOM_DEVTOOLS
+    static const bool on=[]{const char *v=getenv("DERP_LAMPFOG");return v&&atoi(v)!=0;}();
+    return on;
+#else
+    return false;
+#endif
+}
 void selectFogLights(const Uniforms &camera) {
     fogLights={};if(!settings.fog)return;
     std::vector<std::pair<float,unsigned>> candidates;
+    const bool lamps=lampsInAir();
     for(unsigned i=0;i<flashes.count;++i) {
         const auto &light=flashes.lights[i];
         float distance=std::hypot(light.position[0]-camera.eye[0],light.position[1]-camera.eye[1]);
         if(distance>light.position[3]+512)continue;
+        int kind=lightKinds[i];
+        bool lamp=kind==I_RENDER3D_LIGHT_DECORATION||kind==I_RENDER3D_LIGHT_SURFACE||kind==I_RENDER3D_LIGHT_FOG||kind==I_RENDER3D_LIGHT_DOOR;
+        if(lamp&&!lamps&&distance>48)continue;   // (a carried torch rides at the eye, decoration kind)
         float score=light.direction[3]>0?1000:light.strength/(1+distance/128);
         candidates.emplace_back(score,i);
     }

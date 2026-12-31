@@ -12,7 +12,7 @@ struct Towers {
     const SkyPaint &p;
     float rise(int row) const {return skyShrink*(skyRowHorizon-row/(float)p.h)/skyRowScale;}
     const byte *texel(int row,int x) const {return &p.texels[4*(row*p.w+((x%p.w)+p.w)%p.w)];}
-    float around(float x,float y) const {return -std::atan2(y,x)/(2*doomPi)*4*p.w;}
+    float around(float x,float y) const {return -std::atan2(y,x)/(2*doomPi)*1024;}   // 1024 texels a turn, whatever the width
     static float profile(float s) {s=std::clamp(s,0.0f,1.0f);return (1-s)*(1-s)*(1+2*s);}
     static float fall(float s) {s=std::clamp(s,0.0f,1.0f);return 6*s*(1-s);}
     // The ground in column x, rho from the reference eye.

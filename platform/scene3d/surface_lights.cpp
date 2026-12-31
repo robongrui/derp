@@ -13,8 +13,11 @@ unsigned surfaceGroupSerial() {return groupSerial;}
 float surfaceEye[3];
 SurfaceLightSelection surfaceSelection;
 uint64_t surfaceLightTime;
-struct FlatLightSample { Point point; int u,v; };
-static std::map<std::pair<int,int>,std::vector<FlatLightSample>> flatLightSamples;
+// A flat lamp's light in one repeat of its picture: where the glow it shows there is, which repeat
+// (u, v: floor(x/width), floor(-y/height), as shot_lights.cpp counts them) and the share of that
+// repeat's glow inside the sector.
+struct FlatLightSample { Point point; int u,v; float share; };
+static std::map<std::tuple<int,int,const Image*>,std::vector<FlatLightSample>> flatLightSamples;
 // A wall light's normal from its merge group (facing 2+ the normal's
 // octant), for doom_panel_emission; flat lights have none.
 std::array<float,2> panelNormal(const SurfaceLight &light) {
@@ -127,6 +130,8 @@ struct LampRange { int low,peak; bool flickers,smooth,lamps;
                    int lit=0;         // the level its lamps shine by: the peak, or where a switch left it (lampLevelsFollow)
                    bool late=false; };// a swing begun after the level started
 static std::vector<LampRange> lampRanges;
+// The sectors switched since the re-bake last took them (takeSwitchedLampSectors).
+static std::vector<int> switchedSectors;
 // Changes whenever a lamp's lit level does (readLampRanges, lampLevelsFollow):
 // the tiles' strengths follow it (surface_light_keep.cpp).
 static unsigned litSerial=0;
@@ -156,6 +161,7 @@ static void readLampRanges() {
     if(lampRanges.size()==(size_t)numsectors)return;
     ++litSerial;
     lampRanges.resize(numsectors);
+    switchedSectors.clear();
     for(int i=0;i<numsectors;++i)lampRanges[i]={sectors[i].lightlevel,sectors[i].lightlevel,false,false,false};
     Game_LightSwings([](int sector,int low,int high,int smooth,void*) {
         if(sector<0||sector>=numsectors)return;
@@ -183,6 +189,7 @@ static float lampLevel(int sector) {
 // (lampLevel). True when any sector's changed; the re-bake follows
 // (relight.cpp). A swing begun since (a line that starts a strobe) is no
 // switch and is left alone.
+std::vector<int> takeSwitchedLampSectors() {std::vector<int> taken;taken.swap(switchedSectors);return taken;}
 bool lampLevelsFollow() {
     readLampRanges();
     if(settings.lightModel!=1)return false;
@@ -197,7 +204,7 @@ bool lampLevelsFollow() {
             },nullptr);
             if(range.late)continue;
         }
-        range.lit=sectors[i].lightlevel;changed=true;
+        range.lit=sectors[i].lightlevel;changed=true;switchedSectors.push_back(i);
     }
     if(changed)++litSerial;
     return changed;
@@ -256,36 +263,55 @@ static void surfaceLight(const SurfaceLightKey &key,int sector,float x,float y,f
     // all there is of it, and a blue lamp so lit its room as hard as a white one would, in blue alone.
     float coloured=settings.lightModel==1?0.45f+0.55f*std::sqrt(std::clamp(luminance(image.emissionColor.data()),0.0f,1.0f)):1.0f;
     SurfaceLight light={key,x,y,z,radius,1.65f*image.emissionWeight*lampLevel(levelSector>=0?levelSector:sector)*crowd*coloured,image.emissionColor,facing,extent};
+    light.levelSector=levelSector>=0?levelSector:sector;
     if(lampFlickers(sector,image)) {light.flickerSector=sector;light.shine=lampShine(sector);}
     surfaceLights.push_back(light);
 }
+// A flat lamp lights from the glow the sector shows of each repeat of its picture, as a wall piece
+// does: the glowing texels inside its floor (ceiling) pieces, their middle and their share of the
+// repeat's glow. It lit only from the repeat's glow centre, where that fell inside the sector: a
+// small panel (BTSX's 16 by 64 strips, 32 by 32 lamps, 320 by 16 bars) that held none glowed in
+// full and lit nothing, about half of BTSX's lamp flats, and one that held one lit as a whole tile.
 static const std::vector<FlatLightSample> &flatSamples(int sectorIndex,int lump,const Image &image) {
-    auto key=std::make_pair(sectorIndex,lump);
+    auto key=std::make_tuple(sectorIndex,lump,&image);
     auto cached=flatLightSamples.find(key);
     if(cached!=flatLightSamples.end()) return cached->second;
-    std::map<std::pair<int,int>,Point> samples;
-    // Sample the texture's emission center on its world-aligned repeat grid.
-    // BSP polygons only test membership; their centers never place lights.
+    const int w=image.width,h=image.height;
+    std::vector<FlatLightSample> result;
+    if(w<=0||h<=0)return flatLightSamples.emplace(key,std::move(result)).first->second;
+    const bool masked=image.emission.size()==(size_t)w*h;
+    auto glowAt=[&](int tx,int ty) {return masked?(float)image.emission[(size_t)ty*w+tx]:255.0f;};
+    float whole=0;
+    for(int ty=0;ty<h;++ty)for(int tx=0;tx<w;++tx)whole+=glowAt(tx,ty);
+    if(whole<=0)return flatLightSamples.emplace(key,std::move(result)).first->second;
+    struct Sum { double glow=0,x=0,y=0; };
+    std::map<std::pair<int,int>,Sum> repeats;
     for(int leaf:sectorFloors[sectorIndex]) {
         const auto &poly=floors[leaf];if(poly.size()<3) continue;
         const auto &bounds=floorBounds[leaf];
-        int firstU=(int)std::ceil((bounds[0]-image.emissionU)/image.width);
-        int lastU=(int)std::floor((bounds[2]-image.emissionU)/image.width);
-        int firstV=(int)std::ceil((-bounds[3]-image.emissionV)/image.height);
-        int lastV=(int)std::floor((-bounds[1]-image.emissionV)/image.height);
-        for(int u=firstU;u<=lastU;++u) for(int v=firstV;v<=lastV;++v) {
-            Point point={image.emissionU+u*image.width,-image.emissionV-v*image.height};
+        // Texel centres inside the piece (convex: the same side of every edge), repeat by repeat.
+        int x0=(int)std::floor(bounds[0]),x1=(int)std::ceil(bounds[2]),y0=(int)std::floor(-bounds[3]),y1=(int)std::ceil(-bounds[1]);
+        for(int ty=y0;ty<y1;++ty)for(int tx=x0;tx<x1;++tx) {
+            Point p={tx+0.5f,-(ty+0.5f)};
+            if(p.x<bounds[0]||p.x>bounds[2]||p.y<bounds[1]||p.y>bounds[3])continue;
             bool positive=false,negative=false;
-            for(size_t n=0;n<poly.size();++n) {
+            for(size_t n=0;n<poly.size()&&!(positive&&negative);++n) {
                 Point a=poly[n],b=poly[(n+1)%poly.size()];
-                float cross=(b.x-a.x)*(point.y-a.y)-(b.y-a.y)*(point.x-a.x);
+                float cross=(b.x-a.x)*(p.y-a.y)-(b.y-a.y)*(p.x-a.x);
                 positive|=cross>0.01f;negative|=cross<-0.01f;
             }
-            if(!(positive&&negative)) samples[{u,v}]=point;
+            if(positive&&negative)continue;
+            int u=(int)std::floor((float)tx/w),v=(int)std::floor((float)ty/h);
+            float g=glowAt(tx-u*w,ty-v*h);
+            if(g<=0)continue;
+            Sum &s=repeats[{u,v}];s.glow+=g;s.x+=g*p.x;s.y+=g*p.y;
         }
     }
-    std::vector<FlatLightSample> result;
-    for(const auto &sample:samples) result.push_back({sample.second,sample.first.first,sample.first.second});
+    for(const auto &[uv,s]:repeats) {
+        float share=(float)std::min(1.0,s.glow/whole);
+        if(share<0.05f)continue;   // a sliver of glow at a piece's edge, as walls skip theirs
+        result.push_back({{(float)(s.x/s.glow),(float)(s.y/s.glow)},uv.first,uv.second,share});
+    }
     return flatLightSamples.emplace(key,std::move(result)).first->second;
 }
 void collectFlatLights() {
@@ -302,7 +328,7 @@ void collectFlatLights() {
         if(image.emissionWeight==0)continue;
         float z=sectorHeight(&sector,ceiling)+(ceiling?-8:8);
         for(const auto &sample:flatSamples(i,lump,image))
-            surfaceLight({0,i,ceiling,sample.u,sample.v},i,sample.point.x,sample.point.y,z,image,ceiling,256);
+            surfaceLight({0,i,ceiling,sample.u,sample.v},i,sample.point.x,sample.point.y,z,image,ceiling,256,0,sample.share);
     }
 }
 void collectSurfaceLights() {
@@ -314,7 +340,7 @@ void collectSurfaceLights() {
         // The bake holds these lights; the nearest static lights stay as
         // fog-only lights so the glow around torches and pools remains.
         surfaceSelection.clear();
-        if(!settings.fog)return;
+        if(!settings.fog||!lampsInAir())return;   // (the lamps' glow in the fog: lights.cpp)
         // As their dynamic copies shine: ahead of their wall only (panelNormal), and dimmed or
         // out with a flickering or shot-out lamp (shine). As full spheres at full strength
         // they hazed up the air on both sides of every lamp wall.
@@ -481,12 +507,20 @@ GlowTiles glowTiles(const Image &image,float u,float len,float anchor,float bott
     if(t.share<0.05f) {t.firstU=t.firstV=1;t.lastU=t.lastV=0;}
     return t;
 }
+fixed_t lampSideOffset(int side) {
+    static std::vector<fixed_t> offsets;static unsigned level=~0u;
+    if(level!=r_levelserial||offsets.size()!=(size_t)numsides) {
+        level=r_levelserial;offsets.resize(numsides);
+        for(int i=0;i<numsides;++i)offsets[i]=sides[i].textureoffset;
+    }
+    return side>=0&&side<numsides?offsets[side]:0;
+}
 void wallLights(const line_t &line,int side,Point a,Point b,float bottom,float top,int tex,float anchor,int span) {
     if(!settings.emissive||tex<=0||top<=bottom)return;
     int grey=0;float glow=1;
     bool frozen=wallImage(texturetranslation[tex]).emissionWeight>0&&frozenLookBeside(line,grey,glow);
     const Image &image=frozen?frozenWall(texturetranslation[tex],grey,(int)std::lround(glow*8)):wallImage(texturetranslation[tex]);
-    float u=units(sides[line.sidenum[side]].textureoffset),len=std::hypot(b.x-a.x,b.y-a.y);
+    float u=units(lampSideOffset(line.sidenum[side])),len=std::hypot(b.x-a.x,b.y-a.y);
     if(image.emissionWeight<=0||len<=0)return;
     float nx=(b.y-a.y)/len,ny=-(b.x-a.x)/len;
     int facing=2+((int)std::lround(std::atan2(ny,nx)/(float)(M_PI/4))+8)%8;

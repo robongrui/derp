@@ -35,8 +35,8 @@ vec3 hellSample(vec2 uv,ivec2 size) {
 // Noise round the horizon (whole turns of cell texels) and down it, drifting
 // up at rise texels a second.
 float hellNoise(vec2 uv,float cell,float rise,ivec2 size,uint seed) {
-    int period=max(1,int(round(4.0*float(size.x)/cell)));
-    vec2 p=vec2(uv.x*float(period)/(4.0*float(size.x)),(uv.y+rise*cloudSeconds())/cell);
+    int period=max(1,int(round(1024.0/cell)));
+    vec2 p=vec2(uv.x*float(period)/(1024.0),(uv.y+rise*cloudSeconds())/cell);
     return layerNoise2(p,period,seed);
 }
 // How dark the art is thereabouts (sky_layers.cpp's blurred copy of it, in the
@@ -54,7 +54,7 @@ float hellShape(vec2 uv,ivec2 size) {
 // stretch, and past a third or so the art folds over itself into streaks.
 vec2 hellSway(vec2 uv,ivec2 size) {
     float seconds=cloudSeconds(),shape=hellShape(uv,size)*2.0;
-    float turn=uv.x/(4.0*float(size.x))*6.2831853*8.0;   // whole waves a turn: no seam
+    float turn=uv.x/(1024.0)*6.2831853*8.0;   // whole waves a turn: no seam
     float wide=hellNoise(uv,96.0,0.0,size,841u)*1.5;
     // Wind fans them: wider and quicker as it rises.
     float wind=c.skyWind.z;

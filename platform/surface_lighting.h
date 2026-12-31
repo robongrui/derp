@@ -18,6 +18,7 @@ struct SurfaceLight {
     int group=0; // Tiles of one merge cell that see each other (surfaceCell).
     int flickerSector=-1; // The flickering sector it switches with (lampOut), merged apart from others.
     float shine=1; // How far its flickering sector has it on this tic (lampShine); 0 out.
+    int levelSector=-1; // The sector whose light level sets its strength (lampLevel); -1 merged.
 };
 // The merge cell of a tile: 256-unit cell, surface direction, hue and
 // visibility group. Emissive tiles repeat every 64 units, so one pool or

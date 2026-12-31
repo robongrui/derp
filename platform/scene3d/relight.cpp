@@ -368,8 +368,7 @@ static void measureLoss(Relight &job) {
         size_t i=(size_t)y*mapWidth+x;int sector=seamCells[i].own;
         if(sector==noSector)continue;
         const uint8_t *cell=flatCell(floorLight,i);
-        float rgb[3]={cell[0]/255.0f*2,cell[1]/255.0f*2,cell[2]/255.0f*2};
-        job.left[sector]+=luminance(rgb);
+        job.left[sector]+=lightBytesLuma(cell);
     }
 }
 static void runRelight(Relight &job);
@@ -696,6 +695,7 @@ static bool applyPrepared(const PrepStamp &before,const std::vector<int> &source
         put(liveFlatLightCells,shot.flat);put(liveWallBakeCells,shot.wall);
         put(liveFlatDirectionCells,shot.flatDirection);put(liveWallDirectionCells,shot.wallDirection);
         for(const auto &[i,cell]:shot.grid)if(i<staticGrid.size())staticGrid[i]=cell;
+        {std::vector<size_t> changed;for(const auto &entry:shot.grid)changed.push_back(entry.first);relightDecorations(changed);}
         for(const auto &[s,share]:shot.dims)dimShotSector(s,share);
         queueLightUpload(flatLightTexture,shot.flatRects,liveFlatLightCells,mapWidth*4);
         queueLightUpload(wallBakeTexture,shot.wallRects,liveWallBakeCells,atlasStride*4);
@@ -742,9 +742,19 @@ static void startRelight(bool overdue) {
     // Switched lamps (lampLevelsFollow): each merged light whose tiles now shine otherwise is
     // re-baked like one that lost tiles, but its sector is not dimmed for it: the fill already
     // follows the level.
+    // Only the lamps whose tiles take their level from a switched sector: a lamp elsewhere whose
+    // strength differs for another reason (its tiles riding a crusher, half hidden by the ceiling)
+    // is no switch. BTSX E1 MAP03 re-baked its crusher's lamps on every step of a fire flicker.
     std::vector<BakeLight> switched;
+    std::set<SurfaceLightKey> switchedCells;
+    if(switchDue&&!overdue) {
+        std::vector<char> on(numsectors,0);
+        for(int s:takeSwitchedLampSectors())if(s>=0&&s<numsectors)on[s]=1;
+        for(const SurfaceLight &tile:surfaceLights)if(tile.levelSector>=0&&tile.levelSector<numsectors&&on[tile.levelSector])switchedCells.insert(surfaceCellOf(tile));
+    }
     if(switchDue&&job.lights&&!overdue)for(size_t n=0;n<bakeSourceKeys.size()&&n<bakeSources.size();++n) {
         if(bakeSourceKeys[n][0]<2)continue;   // not a merged lamp
+        if(!switchedCells.count(bakeSourceKeys[n]))continue;   // not one the switch changed
         BakeLight was=bakeSources[n];
         remergeBakeSource((int)n);
         BakeLight &now=bakeSources[n];
@@ -1000,7 +1010,7 @@ static bool relightOnCard(Relight &job) {
     for(size_t k=0;k<moved.size();++k) {
         if(movedBy[k][3]==0)continue;
         uint8_t *out=movedOut[k];
-        for(int c=0;c<3;++c)out[c]=(uint8_t)std::clamp(out[c]+std::lround(movedBy[k][c]*0.5f*255),0L,255L);
+        addLightBytes(out,movedBy[k].data());   // in light, not in bytes (light_bytes.h)
     }
     // gatherChanged's end: the light, then the flicker mark.
     auto luma=[](const float rgb[3]) {return 0.299*rgb[0]+0.587*rgb[1]+0.114*rgb[2];};
@@ -1008,8 +1018,8 @@ static bool relightOnCard(Relight &job) {
         const auto &d=changedBy[k];
         if(d[19]==0)continue;
         uint8_t *out=changedOut[k].first,*mark=changedOut[k].second;
-        float held[3]={out[0]/255.0f*2,out[1]/255.0f*2,out[2]/255.0f*2};
-        for(int c=0;c<3;++c)out[c]=(uint8_t)std::clamp(out[c]+std::lround(d[c]*0.5f*255),0L,255L);
+        float held[3];lightFromBytes(out,held);
+        addLightBytes(out,d.data());
         if(!mark)continue;
         int group=*mark>>4;
         double mine=group?luma(held)*(*mark&15)/15.0:0;
@@ -1018,7 +1028,7 @@ static bool relightOnCard(Relight &job) {
             for(int g=1;g<flickerGroups;++g)if(d[3+g]>0&&d[3+g]>d[3+group])group=g;
             if(!group)continue;
         }
-        float left[3]={out[0]/255.0f*2,out[1]/255.0f*2,out[2]/255.0f*2};
+        float left[3];lightFromBytes(out,left);
         double all=luma(left);
         long share=all>0?std::lround(std::clamp((mine+d[3+group])/all,0.0,1.0)*15):0;
         *mark=share>0?(uint8_t)(group*16+share):0;
@@ -1091,7 +1101,10 @@ static void applyRelight() {
         }
     } else if(job.far)farLamps=false;   // the exact light is in: the bounce may follow
     const int *lb=job.lightBounds,*sb=job.sunBounds;
-    if(job.lights)for(size_t n=0;n<job.gridList.size();++n)staticGrid[job.gridList[n]]=job.gridResults[n];
+    if(job.lights) {
+        for(size_t n=0;n<job.gridList.size();++n)staticGrid[job.gridList[n]]=job.gridResults[n];
+        relightDecorations(job.gridList);   // and the decorations lit by those cells' light (decoration_light.cpp)
+    }
     // Queued in the order they go up: the lamp light on floors and walls, the
     // sun, then the directions (the bump lobes, the least seen of a frame late).
     std::vector<std::array<int,4>> rects,directions;
@@ -1167,7 +1180,7 @@ void relightMovingSectors() {
     for(int i=0;i<numsectors;++i) {
         if(sectors[i].specialdata)continue;
         BakeSector &s=bakeMap.sectors[i];
-        float floor=units(sectors[i].floorheight),ceiling=units(sectors[i].ceilingheight);
+        float floor=drawnHeight(i,false),ceiling=drawnHeight(i,true);   // fake flats as drawn (fake_flats.cpp)
         if(floor==s.floor&&ceiling==s.ceiling)continue;
         s.floor=floor;s.ceiling=ceiling;++liveLightSerial;
         if(settings.movingRelight&&std::find(relightPending.begin(),relightPending.end(),i)==relightPending.end())relightPending.push_back(i);
@@ -1259,6 +1272,18 @@ void relightMovingSectors() {
             sector_t *sector=R_PointInSubsector((fixed_t)(x*FRACUNIT),(fixed_t)(y*FRACUNIT))->sector;
             int started=Game_StartLift(sector->tag);
             fprintf(stderr,"DERP_LIFT: sector %d tag %d at tic %d: %s.\n",int(sector-sectors),sector->tag,leveltime,started?"moving":"not started");
+        }
+    }
+    // DERP_CRUSH=x,y[,tic]: the crusher there (its tag's sectors) crushes for good from that tic (30), as a fast
+    // crusher line starts it: to time frames while a ceiling moves.
+    static int crushed=-1;
+    if(const char *at=getenv("DERP_CRUSH");at&&crushed!=(int)r_levelserial) {
+        float x=0,y=0;int from=30;
+        if(sscanf(at,"%f,%f,%d",&x,&y,&from)>=2&&leveltime>=from) {
+            crushed=(int)r_levelserial;
+            sector_t *sector=R_PointInSubsector((fixed_t)(x*FRACUNIT),(fixed_t)(y*FRACUNIT))->sector;
+            int started=Game_StartCrusher(sector->tag);
+            fprintf(stderr,"DERP_CRUSH: sector %d tag %d at tic %d: %s.\n",int(sector-sectors),sector->tag,leveltime,started?"crushing":"not started");
         }
     }
     // DERP_SHOOT=count,step,seed[,from]: from tic 30 (or from) a lamp picked by the seed is shot out every
@@ -1356,13 +1381,19 @@ void relightMovingSectors() {
             checkStage=2;
             const size_t layer=(size_t)mapWidth*mapHeight;
             const char *names[4]={"floor lamp","ceiling lamp","floor bounce","ceiling bounce"};
+            // Differences in light, counted in linear steps of 2/255 whatever the storage (light_bytes.h): on the
+            // square-root curve four raw bytes near black are a hundredth of four near the top.
+            auto off=[](const uint8_t *a,const uint8_t *b) {
+                int by=0;   // the channel that differs most: a blue lamp has next to no luminance
+                for(int c=0;c<3;++c) {int d=(int)std::lround((lightFromByte(a[c])-lightFromByte(b[c]))*127.5f);if(std::abs(d)>std::abs(by))by=d;}
+                return by;
+            };
             for(int of=0;of<4;++of) {
                 size_t more=0,less=0,worst=0;int worstBy=0;double moreSum=0,lessSum=0;
                 for(size_t i=0;i<layer;++i) {
                     if(seamCells[i].own==noSector)continue;
                     const uint8_t *a=&checkFlat[4*(of*layer+i)],*b=&flatLightCells[4*(of*layer+i)];
-                    int by=0;   // the channel that differs most: a blue lamp has next to no luminance
-                    for(int c=0;c<3;++c)if(std::abs(a[c]-b[c])>std::abs(by))by=a[c]-b[c];
+                    int by=off(a,b);
                     if(by>4) {++more;moreSum+=by;if(by>worstBy) {worstBy=by;worst=i;}}
                     if(by<-4) {++less;lessSum-=by;}
                 }
@@ -1375,8 +1406,7 @@ void relightMovingSectors() {
                 size_t more=0,less=0;int worstBy=0,worstStrip=-1;uint8_t wa[3]={},wb[3]={};float wz=0;
                 for(int index:bakeOrder)forStripTexels(bakeStrips[index],[&](size_t i,float,float,float z) {
                     const uint8_t *a=&checkWall[4*(i+(bounce?atlasWidth:0))],*b=&wallBakeCells[4*(i+(bounce?atlasWidth:0))];
-                    int by=0;
-                    for(int c=0;c<3;++c)if(std::abs(a[c]-b[c])>std::abs(by))by=a[c]-b[c];
+                    int by=off(a,b);
                     if(by>4) {++more;if(by>worstBy) {worstBy=by;worstStrip=index;wz=z;for(int c=0;c<3;++c) {wa[c]=a[c];wb[c]=b[c];}}}
                     if(by<-4)++less;
                 });
@@ -1405,11 +1435,116 @@ void relightMovingSectors() {
                     s==noSector?-1:(int)Rooms_Kind(s),s==noSector?-1:Rooms_Outside(s),s==noSector?-1:Rooms_Yard(s),s==noSector?0.0f:lighting(&sectors[s]),
                     l[0],l[1],l[2],b[0],b[1],b[2],b[3]>>4,b[3]&15,contactCells.empty()?-1:contactCells[4*i+2],
                     s==noSector?0.0f:(sectors[s].ceilingpic==skyflatnum?packOutdoor(&sectors[s]):openAirYard(s)>=0?-packOutdoor(&sectors[openAirYard(s)]):0.0f));
+            // The bytes are on a curve (light_bytes.h; linear with DERP_LINEARLIGHT): the light they hold.
+            float lamp[3],again[3];lightFromBytes(l,lamp);lightFromBytes(b,again);
+            fprintf(stderr,"probe light (%s bytes) lamp %.5f/%.5f/%.5f bounce %.5f/%.5f/%.5f\n",linearLightBytes()?"linear":"root+log",
+                    lamp[0],lamp[1],lamp[2],again[0],again[1],again[2]);
+            // The floor's lamp light as floats, every lamp the grid lists here, with the faint cut and
+            // without it (bakeUncut): what the cut throws away (PLAN-light-range.md step 3). No stained glass.
+            if(s!=noSector&&(size_t)s<bakeMap.sectors.size()) {
+                static const float up[3]={0,0,1};
+                float with[3]={},all[3]={};int points=(int)bakeSources.size(),lit=0,faint=0;
+                for(int n:bakeGridLights(x,y)) {
+                    for(int uncut=0;uncut<2;++uncut) {
+                        bakeUncut=uncut;float *sum=uncut?all:with;
+                        float got=n<points?addBakedLight(bakeMap,bakeSources[n],s,x,y,bakeMap.sectors[s].floor+1,up,sum)
+                                          :addBakedArea(bakeMap,bakeAreas[n-points],s,x,y,bakeMap.sectors[s].floor+1,up,sum);
+                        if(got>0)(uncut?faint:lit)++;
+                    }
+                }
+                bakeUncut=false;
+                fprintf(stderr,"probe floats: lamp with the cut %.5f/%.5f/%.5f (%d lamps), uncut %.5f/%.5f/%.5f (%d lamps)\n",
+                        with[0],with[1],with[2],lit,all[0],all[1],all[2],faint);
+            }
             if(flatDirectionCells.size()>=16*(size_t)mapWidth*mapHeight) {
                 size_t layer=(size_t)mapWidth*mapHeight;
                 fprintf(stderr,"probe marks: lamp groups %d, floor mark %d, ceiling mark %d, floor bounce mark %d, group flicker %.2f\n",lampGroupCount,
                         flatDirectionCells[4*i+3],flatDirectionCells[4*(layer+i)+3],flatDirectionCells[4*(2*layer+i)+3],
                         groupFlicker(flatDirectionCells[4*i+3]>>4));
+            }
+            q=strchr(q,';');if(q)++q;
+        }
+    }
+    // DERP_WALLPROBE=x,y,z;...: at tic 40, the lamp light and the bounce the wall atlas holds where the
+    // wall nearest (x,y), on the side (x,y) stands, is at height z: walls facing open ground, a
+    // wall's foot (PLAN-overcast.md step 1).
+    static int wallProbed=-1;
+    if(const char *at=getenv("DERP_WALLPROBE");at&&leveltime>=40&&wallProbed!=(int)r_levelserial&&!wallBakeCells.empty()) {
+        wallProbed=(int)r_levelserial;
+        for(const char *q=at;q&&*q;) {
+            float x=0,y=0,z=0;
+            if(sscanf(q,"%f,%f,%f",&x,&y,&z)!=3)break;
+            int best=-1;float bestDistance=1e9f,bestAlong=0;
+            for(size_t n=0;n<bakeStrips.size();++n) {
+                const BakeStrip &strip=bakeStrips[n];
+                if(strip.x<0||z<strip.low||z>strip.high)continue;
+                float along=std::clamp((x-strip.ax)*strip.dx+(y-strip.ay)*strip.dy,0.0f,strip.length);
+                float ex=strip.ax+strip.dx*along-x,ey=strip.ay+strip.dy*along-y,distance=std::hypot(ex,ey);
+                // The side the point stands on: the wall's face turned to it.
+                float face=(lines[n/2].frontsector==&sectors[strip.sector])?1.0f:-1.0f;
+                float lx=units(lines[n/2].v2->x)-units(lines[n/2].v1->x),ly=units(lines[n/2].v2->y)-units(lines[n/2].v1->y);
+                float right=(ly*(x-units(lines[n/2].v1->x))-lx*(y-units(lines[n/2].v1->y)))*face;
+                if(right<=0)continue;
+                if(distance<bestDistance) {bestDistance=distance;best=(int)n;bestAlong=along;}
+            }
+            if(best<0) {fprintf(stderr,"wallprobe %.0f,%.0f,%.0f: no wall\n",x,y,z);}
+            else {
+                const BakeStrip &strip=bakeStrips[best];
+                int column=std::clamp((int)std::floor(bestAlong*strip.scale),0,strip.width-1);
+                int row=std::clamp((int)std::floor((z-strip.low)*strip.scale),0,strip.height-1);
+                size_t i=(size_t)(strip.y+row)*atlasStride+strip.x+column;
+                float lamp[3],again[3];lightFromBytes(&wallBakeCells[4*i],lamp);lightFromBytes(&wallBakeCells[4*(i+atlasWidth)],again);
+                fprintf(stderr,"wallprobe %.0f,%.0f,%.0f line %d side %d sector %d at %.0f units: lamp %.4f/%.4f/%.4f bounce %.4f/%.4f/%.4f (luma %.4f) sun %d\n",
+                        x,y,z,best/2,best&1,strip.sector,bestDistance,lamp[0],lamp[1],lamp[2],again[0],again[1],again[2],
+                        0.299f*again[0]+0.587f*again[1]+0.114f*again[2],wallBakeCells[4*i+3]);
+            }
+            q=strchr(q,';');if(q)++q;
+        }
+    }
+    // DERP_GRIDPROBE=x,y,z;...: at tic 40, the light a sprite at (x,y,z) takes (bakedLightAt) and the
+    // four light-grid cells it blends (staticCellAt), each traced with the decorations blocking light
+    // and without them: whether a statue keeps its own torch's light off itself (PLAN-flame-light.md 1b).
+    static int gridProbed=-1;
+    if(const char *at=getenv("DERP_GRIDPROBE");at&&leveltime>=40&&gridProbed!=(int)r_levelserial&&!seamCells.empty()) {
+        gridProbed=(int)r_levelserial;
+        BakeMap bare=bakeMap;bare.things.clear();
+        for(BakeSector &s:bare.sectors)s.things.clear();
+        for(const char *q=at;q&&*q;) {
+            float x=0,y=0,z=0;
+            if(sscanf(q,"%f,%f,%f",&x,&y,&z)!=3)break;
+            int cx=std::clamp((int)std::floor((x-mapOrigin[0])/mapCell),0,mapWidth-1),cy=std::clamp((int)std::floor((y-mapOrigin[1])/mapCell),0,mapHeight-1);
+            int s=seamCells[(size_t)cy*mapWidth+cx].own;
+            if(s!=noSector) {
+                StaticSample sample;auto lit=bakedLightAt(x,y,z,&sectors[s],&sample);
+                fprintf(stderr,"gridprobe %.0f,%.0f,%.0f sector %d grid %d: taken %.4f/%.4f/%.4f static %.4f/%.4f/%.4f bounce %.4f/%.4f/%.4f\n",x,y,z,s,
+                        gridLightActive()?1:0,lit[0],lit[1],lit[2],sample.color[0],sample.color[1],sample.color[2],sample.bounce[0],sample.bounce[1],sample.bounce[2]);
+            }
+            float gx=(x-mapOrigin[0])/staticCell-0.5f,gy=(y-mapOrigin[1])/staticCell-0.5f;
+            int x0=(int)std::floor(gx),y0=(int)std::floor(gy);
+            for(int k=0;k<4;++k) {
+                int ix=x0+(k&1),iy=y0+(k>>1);
+                if(ix<0||iy<0||ix>=staticWidth||iy>=staticHeight)continue;
+                StaticCell with=staticCellAt(bakeMap,ix,iy),without=staticCellAt(bare,ix,iy);
+                fprintf(stderr,"gridprobe cell %.0f,%.0f used %d low %.0f: with blockers %.4f/%.4f/%.4f, without %.4f/%.4f/%.4f\n",
+                        mapOrigin[0]+(ix+0.5f)*staticCell,mapOrigin[1]+(iy+0.5f)*staticCell,with.used?1:0,with.low,
+                        with.at[0].color[0],with.at[0].color[1],with.at[0].color[2],without.at[0].color[0],without.at[0].color[1],without.at[0].color[2]);
+            }
+            // Each decoration that blocks light within 24 units: its own samples (decoration_light.cpp),
+            // what the grid's blend at its place would give it, and what bakedLightAt gives it now.
+            for(int i=0;i<numsectors;++i)for(mobj_t *mo=sectors[i].thinglist;mo;mo=mo->snext) {
+                int n=bakeThingOf(mo);
+                if(n<0)continue;
+                const BakeThing &t=bakeMap.things[n];
+                if(std::hypot(t.x-x,t.y-y)>=24||t.sector<0)continue;
+                const StaticCell *own=decorationCell(n);
+                StaticSample blend,taken;
+                bakedLightAt(t.x,t.y,z,&sectors[t.sector],&blend);
+                auto lit=bakedLightAt(t.x,t.y,z,&sectors[t.sector],&taken,mo);
+                fprintf(stderr,"gridprobe decoration %d thing %d at %.0f,%.0f sector %d: own %s low %.0f %.4f/%.4f/%.4f high %.0f %.4f/%.4f/%.4f; "
+                        "at z %.0f grid blend %.4f/%.4f/%.4f, now static %.4f/%.4f/%.4f taken %.4f/%.4f/%.4f\n",n,mo->info?mo->info->doomednum:-1,t.x,t.y,t.sector,
+                        own?"yes":"none",own?own->low:0,own?own->at[0].color[0]:0,own?own->at[0].color[1]:0,own?own->at[0].color[2]:0,
+                        own?own->high:0,own?own->at[1].color[0]:0,own?own->at[1].color[1]:0,own?own->at[1].color[2]:0,
+                        z,blend.color[0],blend.color[1],blend.color[2],taken.color[0],taken.color[1],taken.color[2],lit[0],lit[1],lit[2]);
             }
             q=strchr(q,';');if(q)++q;
         }

@@ -23,6 +23,7 @@ typedef struct {
     int focus_play;      /* the Play button takes the focus when next drawn */
     int notice;          /* a check before Play waits for an answer */
     int focus_notice;
+    int accepted;        /* CHECK_ACCEPTED_* questions answered with Play since Play was pressed */
     launcher_check check;
     ui_list games_list, addons_list;
 } launcher_window;

@@ -152,7 +152,7 @@ bool standingLegsCard(StandingLegs &l,RagdollCard &card) {
     static const byte *palette=nullptr;
     static byte reds[2];
     if(!palette) {
-        palette=(const byte*)W_CacheLumpName((char*)"PLAYPAL",PU_STATIC);
+        palette=playpal();
         auto nearest=[&](int r,int g,int b) {
             int best=0,bestDistance=INT_MAX;
             for(int i=0;i<256;++i) {int dr=palette[3*i]-r,dg=palette[3*i+1]-g,db=palette[3*i+2]-b,d=dr*dr+dg*dg+db*db;if(d<bestDistance){bestDistance=d;best=i;}}

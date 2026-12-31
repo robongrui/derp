@@ -91,6 +91,8 @@ file(GLOB_RECURSE doom_shader_parts CONFIGURE_DEPENDS "${doom_shader_dir}/*.glsl
 set(doom_kernel_parts ${doom_shader_parts})
 list(FILTER doom_shader_parts EXCLUDE REGEX "/compute/")
 list(FILTER doom_kernel_parts INCLUDE REGEX "/compute/")
+# ...and the one drawing file a kernel includes: the light maps' bytes (bounce_gather.comp).
+list(APPEND doom_kernel_parts "${doom_shader_dir}/light_bytes.glsl")
 
 set(doom_shader_outputs)
 # One list into <build>/gpu-shaders/<header>: a step per shader and backend, and for a backend not

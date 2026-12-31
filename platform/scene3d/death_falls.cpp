@@ -55,7 +55,7 @@ static const FallRig *rigFor(int lump) {
     char name[9];memcpy(name,lumpinfo[lump].name,8);name[8]=0;
     const byte *palette=(const byte*)W_CacheLumpName((char*)"PLAYPAL",PU_CACHE);
     auto rig=std::make_unique<FallRig>();
-    rig->data=doom_stock_rig_for(name,image.width,image.height,image.pixels.data());
+    rig->data=doom_stock_rig_for(stockArtName(name,image),image.width,image.height,stockArtPixels(image));
     rig->carried.assign((size_t)image.width*image.height,0);
     if(!rig->data) {
         if(!doom_joints::find(image.pixels.data(),image.width,image.height,image.left,image.top,palette,rig->found,rig->carried))return nullptr;

@@ -97,7 +97,8 @@ layout(std140,set=3,binding=1) uniform Lights FLASH_BLOCK;
 layout(std140,set=3,binding=2) uniform Fog FOG_BLOCK;
 // blend: the crossfade toward the animation's next frame. weaponProbe, for
 // the relit weapon only: what it sees ahead, behind, right, left, up and
-// down in the view's frame (rgb; weaponProbe in scene3d/weapon.cpp).
+// down in the view's frame (rgb; w: the underglow from a glowing liquid below;
+// weaponProbe in scene3d/weapon.cpp).
 // frameMean, cycleMean: a liquid flat's average color at this crossfade and
 // over its whole animation; cycleMean.a is the contrast it keeps far away,
 // 0 for everything that is not a liquid (surfaceBinding in scene3d/scene.cpp).
@@ -117,12 +118,16 @@ layout(location=0) out vec4 outColor;
 
 // The parts of the shading main() runs, by topic.
 #include "world/tiles.glsl"
+#include "world/flow.glsl"
 #include "world/brick_wear.glsl"
 #include "world/surface.glsl"
 #include "world/glass.glsl"
+#include "light_bytes.glsl"
+#include "light_curve.glsl"
 #include "world/bake.glsl"
 #include "world/sector_light.glsl"
 #include "world/caustics.glsl"
+#include "world/sea_caustics.glsl"
 #include "world/shore.glsl"
 #include "world/wear.glsl"
 #include "world/water_ice.glsl"
@@ -130,6 +135,7 @@ layout(location=0) out vec4 outColor;
 #include "world/weapon.glsl"
 #include "world/mirror.glsl"
 #include "world/fog_march.glsl"
+#include "world/open_air.glsl"
 // The classic flashlight's light, gathered apart from pulse (classicBeam).
 vec3 beamLight=vec3(0);
 // How squarely a detail sprite's silhouette normal faces the eye, for the
@@ -248,11 +254,19 @@ void main() {
     // a shot-out panel's stay dark and still.
     if(HAS_SCREENS&&!sprite&&!blood&&!glassy&&!dead&&(bakeFlags&FEATURE_LIVE_READOUTS)!=0u&&c.effects.z==0.0)
         uv=readoutCell(uv,vStatic);
+    // Moving water carried along the level's flow (world/flow.glsl).
+    if(flowingFloor()&&!sprite&&c.effects.z==0.0) uv=flowAlong(uv);
     vec4 color;
     if(sprite) color=indexed(image,palette,uv,c.effects.w==1.0,false);
     else color=surfaceTexture(image,uv,texelPixel,lod);
     // Animated flats and walls crossfade toward their next frame.
     if(blend>0.0) color=mix(color,surfaceTexture(nextImage,uv,texelPixel,lod),blend);
+    // Moving water: the second copy along the flow, blended in as the first starts over (world/flow.glsl).
+    if(flowingFloor()&&!sprite&&c.effects.z==0.0&&flowShare<0.999) {
+        vec4 other=surfaceTexture(image,flowOther,texelPixel,lod);
+        if(blend>0.0) other=mix(other,surfaceTexture(nextImage,flowOther,texelPixel,lod),blend);
+        color=mix(other,color,flowShare);
+    }
     // Big pools: with distance the liquid's artwork fades into detail on a
     // steady average color, its contrast kept down to cycleMean.a, so far
     // water reads as one body instead of a tiled floor and no longer pulses
@@ -264,6 +278,9 @@ void main() {
         float detail=mix(1.0,cycleMean.a,smoothstep(192.0,1024.0,reach));
         color.rgb=max(cycleMean.rgb+(color.rgb-frameMean.rgb)*detail,vec3(0))*poolTone(vWorld.xy);
     }
+    // Foam where falls land, drifting off with the water (world/flow.glsl): after the far fade,
+    // which flattened it into the water's average at a grazing look a few yards off.
+    if(flowingFloor()&&!sprite&&c.effects.z==0.0&&flowChurn()>0.01) color.rgb=flowFoam(color.rgb,uv,flowChurn());
     if(color.a<0.45) discard;
 #ifdef CORE
     if(color.a<0.99) discard;
@@ -372,7 +389,7 @@ void main() {
     light*=grounding;
     // MODE_SCREEN|MODE_RELIT: the relit weapon (weapon.glsl).
     bool weapon=sprite&&(vMode&(MODE_SCREEN|MODE_RELIT))==(MODE_SCREEN|MODE_RELIT)&&c.effects.z==0.0;
-    Weapon relit=Weapon(vec3(0),vec3(0),vec3(0),0.0,0.0);
+    Weapon relit=Weapon(vec3(0),vec3(0),vec3(0),0.0,0.0,WM_AUTO,0.0,0.0);
     if(weapon) relit=weaponSurface(light);
     // Preserve the sprite's painted shading with one RGB increment for the
     // whole billboard; world surfaces evaluate colored lighting per pixel.
@@ -403,15 +420,31 @@ void main() {
     if(tintLight<0.625) {lampTint=mix(lampTint,vec3(1),(0.625-tintLight)/max(1.0-tintLight,0.001));tintLight=0.625;}
     lampTint/=tintLight;
     vec3 illumination=vec3(light)*lampTint*mix(vec3(1),c.sun.rgb,lit.sunShare)*mix(vec3(1),c.fx.yzw,lit.skyShare),specular=vec3(0);
+    // Under the sea what the light through the water reaches ripples (world/sea_caustics.glsl): by
+    // whether the sun reaches it, not by its share of the light, which the soft light through the
+    // water keeps near a tenth on open ground (the ripples rose a few percent and never showed).
+    if(c.sea.x>0.0&&!sprite&&lit.sunShare>0.0)illumination*=1.0+smoothstep(0.0,0.08,lit.sunShare)*seaCaustics(vWorld,normal);
     if(c.effects.z==0.0) {
         // Sprites carry their baked light (and, without detail, their
         // dynamic light) in the tint.
         vec3 pulse=sprite?vTint*grounding:vec3(0);
         if(sprite&&(vMode&(MODE_SCREEN|MODE_RELIT))==MODE_RELIT) billboardLight(color,pulse,specular);
-        if(weapon) weaponLight(relit,light,pulse,specular);
+        if(weapon) {
+            weaponLight(relit,light,pulse,specular);
+            // Gold's highlights are gold, a gem's its own colour (weaponHighlightTint): the specular
+            // takes the paint's hue at the same brightness.
+            float tint=weaponHighlightTint(relit.material);
+            if(tint>0.0) {
+                vec3 hue=color.rgb/max(max(color.r,max(color.g,color.b)),0.02);
+                hue/=max(dot(hue,vec3(0.299,0.587,0.114)),0.05);
+                specular=mix(specular,specular*min(hue,vec3(2.5)),tint);
+            }
+        }
         if(!sprite) surfaceLight(lit,mapped,normal,screenNormal,glassy,blood,color,dp1,dp2,duv1,duv2,pulse,specular);
         illumination*=daylightShade;   // the sun's and sky's share on the bump detail (surface_light.glsl)
         vec3 uncapped=illumination+pulse+c.flashlightTint.rgb;
+        // A skin's edges turning from the eye go warm, not grey (light through the skin; weaponSurface).
+        if(weapon&&relit.warm>0.0) uncapped*=round(mix(vec3(1.0),vec3(1.0,0.8,0.66),relit.warm)*16.0)/16.0;
         illumination=clamp(uncapped,vec3(0),vec3(2.2));
         addedShown=illumination-clamp(uncapped-addedLight,vec3(0),vec3(2.2));
         // A sprite in the redraw of what stands in a light's shadow volumes (c.shadowSkip.w): only
@@ -431,7 +464,7 @@ void main() {
 #if !defined(OPAQUE)&&!defined(CUTOUT)&&!defined(COVERAGE)&&!defined(OVERLAY)
                 gl_FragDepth=gl_FragCoord.z;
 #endif
-                outColor=vec4(mix(vec3(1),left,color.a),1.0);return;
+                outColor=vec4(mix(vec3(1),shownShare(left),color.a),1.0);return;
             }
         }
         // In a baked lamp's or the sun's shadow volume: only the share of the light that is left.
@@ -450,7 +483,7 @@ void main() {
                 if(iceSheet) glow*=vTint.g;
             }
             vec3 before=max(illumination,vec3(glow)),after=max(illumination-shadowRemoved,vec3(glow));
-            outColor=vec4(clamp(after/max(before,vec3(1e-3)),vec3(c.shadowSkip.y>2.5&&c.shadowSkip.y<3.5?0.0:0.33),vec3(1)),1.0);return;
+            outColor=vec4(shownShare(clamp(after/max(before,vec3(1e-3)),vec3(c.shadowSkip.y>2.5&&c.shadowSkip.y<3.5?0.0:0.33),vec3(1))),1.0);return;
         }
         // Like extralight, the classic beam brightens toward a little past
         // the palette's own colors and never beyond that.
@@ -503,6 +536,20 @@ void main() {
         // Lying snow and sand glitter in the flashlight's beam (beam_air.glsl).
         if(mapped&&snowWear>0.5&&c.beam.w>0.0&&(c.weather.w==WEATHER_SNOW||c.weather.w==WEATHER_SAND)) specular+=beamGlitter(vWorld,normal);
     }
+    // Eye adaptation: the exposure the view has settled to (the tone curve over it below).
+    // The weapon's own fullbright frame (its flash, MODE_WEAPON_FLASH) is never exposed below its
+    // paint: closed down for a sunlit room, the eye had halved the gun's own flash.
+    float exposure=c.fx.x;
+    if(sprite&&(vMode&(MODE_SCREEN|MODE_WEAPON_FLASH))==(MODE_SCREEN|MODE_WEAPON_FLASH)) exposure=max(exposure,1.0);
+    // So is what a weapon's materials paint as glowing (WM_GLOW: Quietus's fire, charged mana).
+    if(weapon&&relit.material==WM_GLOW) exposure=max(exposure,1.0);
+    // F4 Dark rooms stay readable (light_curve.glsl): all the light summed (lamps, bounce, sun, sky, the dynamic lights),
+    // then shown as real light is. What glows by itself (the emission below) is paint, not light:
+    // it comes after and is not curved. realLight: the light before it, for the burn and the roll-off.
+    vec3 realLight=illumination;
+    bool curved=lightCurveOn();
+    if(curved) illumination=lightCurve(illumination,exposure);
+    vec3 airLight=illumination;   // the lit haze's light (lighting.glsl), before what glows by itself
     // FEATURE_GLOW_EDGES: walls at a glowing liquid's edge take its painted
     // strip (edgeStrip in world/shore.glsl), glowing where the strip does.
     float edgeGlow=0.0;
@@ -516,6 +563,12 @@ void main() {
     if(sprite&&!wound&&(vMode&MODE_GLOWING_EYES)!=0u&&c.effects.z==0.0) {
         emission=eyeGlow(image,uv);
         illumination=max(illumination,vec3(emission*1.2));
+    }
+    // WM_GLOW: what a weapon's materials paint as glowing shows at its paint and a little past,
+    // whatever light falls on the hand (weapon_materials.cpp; the rest of the frame is relit).
+    if(weapon&&relit.material==WM_GLOW) {
+        emission=1.0;
+        illumination=max(illumination,vec3(1.1));
     }
     // MODE_FIRING: the room lights a firing monster; its painted flash keeps
     // the fullbright Doom gave the whole frame.
@@ -562,7 +615,8 @@ void main() {
     // a little stained by the liquid; glowing texels stay dry. Round a pool freezing
     // over (Phobos) the same rim is frost instead: white, taking the texels as their
     // glow dies.
-    if(HAS_SHORE&&mapped&&(bakeFlags&FEATURE_DAMP_SHORES)!=0u&&normal.z>-0.5) {
+    // A wall painted as water (a waterfall: material 3 + GAME_SURFACE_LIQUID) is never damp.
+    if(HAS_SHORE&&mapped&&(bakeFlags&FEATURE_DAMP_SHORES)!=0u&&normal.z>-0.5&&(uint(round(frameMean.a))&15u)!=8u) {
         vec3 stain;vec2 rimIce;
         // The texel's own color, not the filtered or mipped one, so the line keeps to whole texels.
         float texelLuma=dot(surfaceLevel(image,floor(uv)+0.5,texelPixel,0).rgb,vec3(0.299,0.587,0.114));
@@ -571,6 +625,19 @@ void main() {
         if(damp>0.0&&rimIce.x>0.0)
             color.rgb=mix(color.rgb,vec3(0.86,0.91,0.96)*max(dot(color.rgb,vec3(0.299,0.587,0.114))*1.4,0.6),damp*0.85);
         else if(damp>0.0) color.rgb*=mix(vec3(1),vec3(0.55)*mix(vec3(1),stain,0.25),damp);
+    }
+    // A wall of falling water (frameMean.a: liquid + 256, scene.cpp) foams at its foot: whole
+    // texels lifted toward white, densest at the waterline and thinning upward to a ragged
+    // edge that wanders along the wall and breathes; the foam falls with the water, three
+    // texels every three tics (waterfall_foam.cpp lays the rest on the water below).
+    if(mapped&&abs(normal.z)<0.5&&(uint(round(frameMean.a))&(256u|15u))==(256u|8u)) {
+        ivec2 texel=ivec2(floor(vUV));
+        float above=vWorld.z+fract(vUV.y)-0.5-sectorInfo[sector].y;   // the texel's middle over its own floor
+        float step=floor(c.fog.w*35.0/3.0);
+        float reach=8.0+14.0*wearNoise(vec2(float(texel.x)+0.5,step*0.35),12.0,0x6f0a3c1du);
+        float share=1.0-above/reach;
+        if(share>0.0&&wearHash(ivec2(texel.x,texel.y-int(step)*3),0x1b873593u)<0.9*pow(share,1.3))
+            color.rgb+=(vec3(1)-color.rgb)*mix(0.35,0.6,share);
     }
     color.rgb=applyWear(color.rgb,wear,emission);
     vec3 albedo=color.rgb;
@@ -602,7 +669,8 @@ void main() {
         // the light without it.
         bool curve=c.bake.x>1.5||c.phobos.w>1.0;   // as toneCurve's day below
         vec3 share=curve?saturate(rolledLight/max(addedLight,vec3(1e-4))):vec3(1);
-        vec3 unlit=albedo*max(illumination-addedShown*share,vec3(emission))+lampSpill+lift*(1.0-share);
+        vec3 without=curved?lightCurve(realLight-addedShown*share,exposure):illumination-addedShown*share;
+        vec3 unlit=albedo*max(without,vec3(emission))+lampSpill+lift*(1.0-share);
         float lit=dot(color.rgb,vec3(0.299,0.587,0.114)),base=dot(unlit,vec3(0.299,0.587,0.114));
         const float knee=0.45;
         if(lit>knee&&lit>base+0.001) {
@@ -611,13 +679,32 @@ void main() {
         }
     }
     color.rgb+=specular;
-    if(HAS_SHORE&&mapped&&(bakeFlags&FEATURE_CAUSTICS)!=0u&&(abs(normal.z)<=0.5||(normal.z<-0.5&&(bakeFlags&FEATURE_CEILING_CAUSTICS)!=0u))) color.rgb+=caustics(vWorld,normal,sector,false);
+    // The ripples are light: a texel takes them by its own colour, as from any lamp, so mortar
+    // stays dark and the stone catches them (added on top, they lay the same patch over both).
+    // The sprites' scale below.
+    // A wall of falling water (material 8, as the damp shores skip it) is the water itself, not
+    // a wall it lights.
+    if(HAS_SHORE&&mapped&&(bakeFlags&FEATURE_CAUSTICS)!=0u&&(uint(round(frameMean.a))&15u)!=8u&&
+       (abs(normal.z)<=0.5||(normal.z<-0.5&&(bakeFlags&FEATURE_CEILING_CAUSTICS)!=0u)))
+        color.rgb+=albedo*(1.0-emission)*caustics(vWorld,normal,sector,false)*2.5;
     // FEATURE_CAUSTICS_SPRITES: things in the world (not the weapon or effect sprites)
     // near liquids catch the caustics too, in their own colors so the painted
     // shading survives; the scale matches the walls' additive light.
     if(sprite&&(bakeFlags&(FEATURE_CAUSTICS|FEATURE_CAUSTICS_SPRITES))==(FEATURE_CAUSTICS|FEATURE_CAUSTICS_SPRITES)&&(vMode&(MODE_SCREEN|MODE_SOFT))==0u&&c.effects.z==0.0)
         color.rgb+=albedo*(1.0-emission)*caustics(vWorld,normal,0u,true)*2.5;
-    if(HAS_LIQUID&&(vMode&MODE_MIRROR_FLOOR)!=0u&&c.water.z>0.0&&c.effects.z==0.0) liquidMirror(color,albedo);
+    if(HAS_LIQUID&&(vMode&MODE_MIRROR_FLOOR)!=0u&&c.water.z>0.0&&c.effects.z==0.0) {
+        if(flowingFloor()&&vTint.g<-0.5) {
+            // A pool the flow moves (world/flow.glsl) mirrors where it lies calm, by the banks and in
+            // slow stretches, and turns to the moving water's sheen as its stream picks up and where a
+            // fall churns it.
+            vec4 mirrored=color,sheen=color;
+            liquidMirror(mirrored,albedo);
+            flowSheen(sheen,albedo,illumination);
+            float calm=(1.0-smoothstep(0.2,0.7,length(vSun)))*(1.0-flowChurn());
+            color=mix(sheen,mirrored,calm);
+        } else liquidMirror(color,albedo);
+    }
+    else if(HAS_LIQUID&&mapped&&!blood&&vTint.r<=0.0&&vTint.g<-0.5&&normal.z>0.5) flowSheen(color,albedo,illumination);
     // What hangs in the open air (a blizzard's whiteout, the outdoor haze, the
     // pall sand and ash raise) fades a point by how far the view to it runs
     // through the open air, not by where the point lies: eight points along
@@ -656,9 +743,35 @@ void main() {
         color.rgb+=beamGlow(way,lit/8.0);   // the beam lighting the air in front (beam_air.glsl)
     }
     if((vMode&MODE_SCREEN)==0u) {
-        vec4 fog=fogAlong(vWorld);
+        // The air thicker in the rooms than out under the sky, by how much of the way runs
+        // through each (world/open_air.glsl).
+        float open=0.0;
+        if((c.air.x!=c.fog.x||c.air.z>0.0)&&(c.fog.x>0.0||c.air.x>0.0)&&c.materials.z>0.0&&c.effects.z==0.0) open=openAlong(vWorld);
+        vec4 fog=fogAlong(vWorld,mix(c.fog.x,c.air.x,open));
         color.rgb=color.rgb*fog.a+fog.rgb;
-        color.rgb+=(c.haze.rgb*c.fx.x-fogHaze(c.fx.yzw))*(1.0-fog.a)*weatherAir()*airOutside;   // the weather's air (lighting.glsl)
+        // Lit haze (lighting.glsl): the grey fogAlong laid in exchanged for the point's light in the air,
+        // and out under the sky for the sky's horizon colour (c.haze, scene.cpp; c.air.z on), by the same
+        // share of the way: far hills go grey, blue or hell red as their sky is.
+        vec3 haze=fogHaze(c.fx.yzw);
+        if(litHaze()>0.0) {
+            vec3 lit=mix(litHazeColor(airLight),c.haze.rgb*c.fx.x,open*c.air.z);
+            vec3 litAir=mix(haze,lit,litHaze());
+            color.rgb+=(litAir-haze)*(1.0-fog.a);haze=litAir;
+        }
+        color.rgb+=(c.haze.rgb*c.fx.x-haze)*(1.0-fog.a)*weatherAir()*airOutside;   // the weather's air (lighting.glsl)
+        // The fog weather (weather_fog.glsl), before the exposure as the scene is (toneCurve below takes
+        // it once): with c.fx.x here too it was taken twice and came out darker than the sky it
+        // hides, a dark veil. At the daylight's scale, as the sky draws it (sky.frag).
+        // Thinner where the view and the point are both indoors: the point's side by the map's cell a
+        // cell and a half toward the eye (so a wall counts as the room it faces, as fog_bank.glsl
+        // finds it), the eye's by the open air round it (c.climate.w).
+        float pointOpen=1.0;
+        if(c.weather.w==WEATHER_FOG&&c.map.z>0.0) {
+            vec2 toward=c.eye.xy-vWorld.xy,at=vWorld.xy+toward/max(length(toward),1.0)*1.5/c.map.z;
+            uint own=uint(round(texelFetch(seams,clamp(ivec2(floor((at-c.map.xy)*c.map.z)),ivec2(0),textureSize(seams,0)-1),0).x*65535.0));
+            pointOpen=own!=0xFFFFu&&(sectorInfo[own].w>0.0||sectorOpenAir(own))?1.0:0.0;
+        }
+        color.rgb=mix(c.bankColor.rgb*max(c.phobos.w,1.0),color.rgb,fogWeatherThrough(length(vWorld-c.eye.xyz),max(pointOpen,c.climate.w)));
         // The fog bank (fog_bank.glsl): the point's sector by the map's
         // cells, so sprites and particles find theirs too, taken a cell and a
         // half toward the eye so a wall finds the sector in front of it, not
@@ -694,14 +807,10 @@ void main() {
             color.rgb=color.rgb*bank.a+bank.rgb;
         }
     }
-    // Eye adaptation: the exposure the view has settled to, and the tone curve over it.
+    // The tone curve over the exposure (worked out above).
     // (In whole-level lighting always: its lamps reach past white whether the eye adapts or not.)
-    // The weapon's own fullbright frame (its flash, MODE_WEAPON_FLASH) is never exposed below its
-    // paint: closed down for a sunlit room, the eye had halved the gun's own flash.
-    float exposure=c.fx.x;
-    if(sprite&&(vMode&(MODE_SCREEN|MODE_WEAPON_FLASH))==(MODE_SCREEN|MODE_WEAPON_FLASH)) exposure=max(exposure,1.0);
     float day=c.bake.x>1.5?2.0:c.phobos.w;
-    if(c.effects.z==0.0) color.rgb=toneCurve(color.rgb*exposure,day,c.shadowSkip.z>0.0);
+    if(c.effects.z==0.0) color.rgb=toneCurve(color.rgb*exposure,day,c.shadowSkip.z>0.0,EYE_LONGER);
     // Where the light itself burns out (a lit room seen from a dark one), the paint's dark texels
     // burn with the bright ones: the shoulder alone took the bright paint to white and left the
     // dark between it, and Doom's contrasty art stood rough in the glare. By the light on the
@@ -710,7 +819,9 @@ void main() {
     if(c.effects.z==0.0&&day>1.0) {
         // (From 1.2 to 3.2 and up to the fourth power a well-lit corridor seen from a dark room
         // went white as the sun.)
-        float burn=smoothstep(2.2,4.5,dot(illumination,vec3(0.299,0.587,0.114))*exposure);
+        // (Under the longer shoulder, as far later as that reaches white: from 4.5 to 9 at its full length.)
+        float longer=EYE_LONGER;
+        float burn=smoothstep(mix(2.2,4.5,longer),mix(4.5,9.0,longer),dot(curved?realLight:illumination,vec3(0.299,0.587,0.114))*exposure);   // in real light
         if(burn>0.0) {
             vec3 under=min(color.rgb,vec3(1.0));
             color.rgb=1.0-pow(1.0-under,vec3(1.0+burn))+(color.rgb-under);
@@ -723,10 +834,6 @@ void main() {
     if(c.farFog.w>0.0&&(vMode&MODE_SCREEN)==0u)
         color.rgb=mix(color.rgb,c.farFog.rgb,saturate((length(vWorld-c.eye.xyz)-c.farFogRange.x)/max(c.farFogRange.y-c.farFogRange.x,1.0)));
     if((vMode&MODE_FUZZ)!=0u) {color.rgb*=0.3;color.a=0.65;}
-    if(c.effects.y>0.0) {
-        color.rgb*=0.88+0.12*sin(gl_FragCoord.y*3.14159265);
-        color.rgb=floor(color.rgb*31.0+0.5)/31.0;
-    }
 #ifndef OPAQUE
     // MODE_SOFT: effect sprites (explosions, puffs, fogs). They dissolve on
     // an ordered dither in Doom pixels toward their sector's floor and
@@ -756,8 +863,12 @@ void main() {
         color.a=1.0-smoothstep(16.0,mix(256.0,1024.0,c.eye.w),along);
     }
 #endif
-    // Shore ripples drawn by the liquid itself (F4 "Shore ripples: In the liquid").
-    if(HAS_LIQUID&&ripple.x!=0.0&&!sprite&&!iceSheet&&normal.z>0.5&&cycleMean.a>0.0&&c.effects.z==0.0)
-        color.rgb=shoreRipple(color.rgb,vWorld,ripple,rippleShape,cycleMean.rgb,vDistance);
+    // Shore ripples drawn by the liquid itself (F4 "Shore ripples: In the liquid"). On water the
+    // flow moves (world/flow.glsl) they follow its current (flowShoreRipple); none on a current the
+    // flow doesn't draw (vTint.g -1, geometry.cpp's scroll), which runs past its banks.
+    if(HAS_LIQUID&&ripple.x!=0.0&&!sprite&&!iceSheet&&normal.z>0.5&&cycleMean.a>0.0&&c.effects.z==0.0) {
+        if(flowingFloor()) color.rgb=flowShoreRipple(color.rgb,vWorld,ripple,rippleShape,cycleMean.rgb,vDistance);
+        else if(vTint.g>-0.5) color.rgb=shoreRipple(color.rgb,vWorld,ripple,rippleShape,cycleMean.rgb,vDistance);
+    }
     outColor=color;
 }

@@ -76,7 +76,17 @@ static inline float doom_flash_fade(int elapsed,float fraction) {
 static inline float doom_flash_reach(float dx,float dy,float dz,const doom_flash_t *f) {
     float falloff=fmaxf(0.0f,1.0f-sqrtf(dx*dx+dy*dy+dz*dz)/f->position[3]);
     if(falloff<=0) return 0;
-    if(f->direction[3]>0) {
+    if(f->direction[3]>1) {
+        /* A square spot (lightFalloff in lighting.glsl): w-1 the tangent of its half-width. */
+        const float *a=f->direction;
+        float along=dx*a[0]+dy*a[1]+dz*a[2];
+        if(along<=0) return 0;
+        float sl=sqrtf(a[1]*a[1]+a[0]*a[0])+1e-6f,sx=a[1]/sl,sy=-a[0]/sl;
+        float ux=sy*a[2],uy=-sx*a[2],uz=sx*a[1]-sy*a[0];
+        float q=fmaxf(fabsf(dx*sx+dy*sy),fabsf(dx*ux+dy*uy+dz*uz))/(along*(f->direction[3]-1));
+        float edge=fminf(1,fmaxf(0,(q-0.85f)/0.15f));
+        falloff*=1-edge*edge*(3-2*edge);
+    } else if(f->direction[3]>0) {
         float distance=sqrtf(dx*dx+dy*dy+dz*dz);
         float cosine=distance>0.001f?(dx*f->direction[0]+dy*f->direction[1]+dz*f->direction[2])/distance:1;
         float cone=fminf(1,fmaxf(0,(cosine-f->direction[3])/(0.985f-f->direction[3])));
@@ -186,7 +196,9 @@ static inline void doom_flash_depths(const doom_flash_t *f,const doom_light_bloc
         /* Azimuths a cone of half-angle a around an axis at elevation e
          * reaches: within asin(sin a/cos e) of the axis, or all around. */
         float h=sqrtf(f->direction[0]*f->direction[0]+f->direction[1]*f->direction[1]);
-        float s=sqrtf(fmaxf(0.0f,1-f->direction[3]*f->direction[3]));
+        /* A square spot reaches as far round as the cone through its corners. */
+        float t=f->direction[3]-1,cw=f->direction[3]>1?1/sqrtf(1+2*t*t):f->direction[3];
+        float s=sqrtf(fmaxf(0.0f,1-cw*cw));
         if(h>s+0.001f) {
             float center=atan2f(f->direction[1],f->direction[0]),reach=asinf(s/h)+2.5f*width;
             for(int k=0;k<DOOM_FLASH_BINS;++k) {

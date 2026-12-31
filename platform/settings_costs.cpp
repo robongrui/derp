@@ -52,6 +52,7 @@ const CostLine lines[]={
     {"window_streaks",1,Cost::Low,windows},
     {"window_glass",1,Cost::Low,windows},
     {"sun_disc",1,Cost::Low,nullptr},
+    {"planets",1,Cost::Low,nullptr},
 };
 }
 

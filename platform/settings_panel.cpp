@@ -31,6 +31,8 @@ Option slider(const char *key,const char *title,float *number,double low,double 
 bool hasGlass(const Settings&) {return Game_HasEffect(GAME_EFFECT_WINDOW_GLASS)!=0;}
 bool hasMonsterBlood(const Settings&) {return Game_HasEffect(GAME_EFFECT_MONSTER_BLOOD)!=0;}
 bool hasFlashlight(const Settings&) {return Game_HasEffect(GAME_EFFECT_FLASHLIGHT)!=0;}
+// A game with material tables for its weapons (Hexen's; Game_WeaponMaterials asked with no name).
+bool hasWeaponMaterials(const Settings &s) {unsigned char table[256];return s.weaponLighting&&Game_WeaponMaterials("",table)!=0;}
 bool hasFalloff(const Settings&) {return Game_HasEffect(GAME_EFFECT_NATURAL_FALLOFF)!=0;}
 bool hasRandomPitch(const Settings&) {return Game_HasEffect(GAME_EFFECT_RANDOM_PITCH)!=0;}
 bool hasFreeAim(const Settings &s) {return s.look&&Game_HasEffect(GAME_EFFECT_FREE_AIM)!=0;}
@@ -38,6 +40,8 @@ bool hasAuthored(const Settings&) {return Game_HasEffect(GAME_EFFECT_AUTHORED_EP
 bool hasPhobos(const Settings&) {return Game_HasEffect(GAME_EFFECT_PHOBOS)!=0;}
 bool hasTunedMovement(const Settings&) {return Game_HasEffect(GAME_EFFECT_TUNED_MOVEMENT)!=0;}
 bool hasWind(const Settings&) {return Game_HasEffect(GAME_EFFECT_WIND)!=0;}
+// Deaths past Varied put bodies on joints, which a game can do without (Heretic).
+bool deathsOffered(const Settings&,int v) {return v<=1||Game_HasEffect(GAME_EFFECT_RAGDOLLS)!=0;}
 bool hasRecordedMusic(const Settings&) {return I_SoundtrackFound(1)||I_SoundtrackFound(2)||I_SoundtrackFound(3);}
 // Whether the level is lit by the Classic model: whole-level lighting has no sector level
 // left to drop, tint or carry next door, and follows each lamp's light the whole way itself.
@@ -101,7 +105,8 @@ bool presetOffered(const Settings&,int v) {return v!=0;}
 }
 
 void fitGame(Settings &s) {
-    // The combined Combat choices set the switches the effects read.
+    // The combined Combat choices set the switches the effects read. A game without bodies on joints (Heretic) dies Varied at most.
+    if(!Game_HasEffect(GAME_EFFECT_RAGDOLLS))s.deaths=std::min(s.deaths,1);
     s.deathDirector=s.deaths>=1;s.deathFalls=s.deaths>=2;s.deathRagdoll=s.deaths>=3;s.deathGuided=s.deaths>=3;
     s.deathBlast=s.deaths>=4;s.deathFaceViewer=0;
     s.deathMotion=s.hitFlinch=s.hitReactions!=0;
@@ -383,7 +388,10 @@ std::vector<OptionGroup> optionGroups(Settings &s) {
                         [](const Settings &d){return d.hdr!=0&&gpuHdrOffered();},
                         {"0%","25%","50%","75%","100%","125%","150%","175%","200%"})}},
                 {"Retro look",{
-                    check("retro","Retro scanlines",&s.retro,"Dark lines between the rows of the picture, like an old CRT monitor."),
+                    choice("retro","Scanlines",&s.retro,{"Off","VGA","TV"},{0,1,2},
+                        "A CRT's lines across DOOM's rows, the HUD's too. VGA: two faint lines a row, as a PC monitor "
+                        "showed DOOM. TV: one fat line a row with dark gaps, as a television. Dark rows draw thin lines, "
+                        "bright rows wide ones that close the gaps, so the picture keeps its light. Best from 1440p up."),
                     check("palette","Doom palette colors",&s.palette,"Quantize the final lighting and fog to the current WAD palette.")}},
                 {"Screen flashes",{
                     choice("pickup_flash","Pickup flash",&s.pickupFlash,{"Classic gold","By item"},{0,1},
@@ -473,6 +481,12 @@ std::vector<OptionGroup> optionGroups(Settings &s) {
                         [](const Settings &d){return d.emissive!=0&&d.bakeOnlyLights==0;}),
                     check("emissive","Emissive textures",&s.emissive,
                         "Lamp strips, computer displays, lava and nukage glow with soft bloom and colored light on nearby surfaces."),
+                    check("glow_finder","Find lights in new artwork",&s.glowFinder,
+                        "Textures a level set brings along that look like light fixtures (bright tubes, bulbs and signs set in a dark "
+                        "frame) glow and light their rooms, though no list of names knows them. Only a level set's own artwork: "
+                        "DOOM's textures keep the lights picked by hand. It finds only some of a level set's lights, so it starts off. "
+                        "Changing it re-bakes the level.",
+                        [](const Settings &d){return d.emissive!=0;}),
                     check("bloom","Bloom",&s.bloom,
                         "With emissive textures: glowing texels, monster eyes and glowing pickups (soulspheres) bleed a soft halo. Off keeps their "
                         "glow and the light they cast, without the halo, and skips the half-resolution glow pass.",
@@ -503,15 +517,16 @@ std::vector<OptionGroup> optionGroups(Settings &s) {
                         "Classic: Doom's own light level per sector, with the baked lamps, windows and bounce on top. "
                         "Whole level: the level is lit as one model by its own lights, lamps, screens, windows and what "
                         "bounces off them, each reaching as far as real light does; Doom's light levels no longer light the rooms. "
-                        "In the making: indoors only so far. Re-bakes the lights.",
+                        "Re-bakes the lights.",
                         [](const Settings &d){return d.bakedLights!=0;}),
-                    slider("surface_return","Surfaces return light",&s.surfaceReturn,1,3,0.25,
-                        "With whole-level lighting: how much of the light that falls on a surface bounces on. Doom's textures are "
-                        "painted dark, as if already in dim light; taken as they are, a floor returns about a quarter and bounced "
-                        "light dies at once. Higher counts them as lighter materials, so a bright room lights the rooms it opens "
-                        "onto. Re-bakes the bounce.",
+                    // (Not surface_return: v0.8 saved its default, 2, on another scale into every file.)
+                    slider("surface_bounce","Surfaces return light",&s.surfaceReturn,0,6,0.5,
+                        "With whole-level lighting: how much of the light that falls on a surface bounces on, times what its "
+                        "texture returns in real light (pale stone more than dark, in their true ratio). None: no bounce at all; "
+                        "higher counts them as lighter materials, so a bright room lights the rooms it opens onto. Re-bakes the "
+                        "bounce.",
                         [](const Settings &d){return d.bakedLights!=0&&d.lightModel==1;},
-                        {"As drawn","1.25x","1.5x","1.75x","2x","2.25x","2.5x","2.75x","3x"}),
+                        {"None","0.5x","As drawn","1.5x","2x","2.5x","3x","3.5x","4x","4.5x","5x","5.5x","6x"}),
                     slider("fill_light","Fill light",&s.fillLight,0,1,0.1,
                         "With whole-level lighting: a room its own lights do not carry keeps an even light with no source, up to the "
                         "light level its mapper gave it. This is how much of that it keeps. Off: only what the lights give. "
@@ -522,6 +537,21 @@ std::vector<OptionGroup> optionGroups(Settings &s) {
                         "A little help in the dark, not a lamp: what is close to you and nearly black lifts a few steps, "
                         "so you can make out the walls and what stands near you. Rooms lit by their own lights don't change, "
                         "and nothing shines, casts a shadow or catches a glint from it."),
+                    check("lamp_reach_far","Lamps reach far",&s.lampReachFar,
+                        "With whole-level lighting: lamps keep their full light for most of the way it reaches and fade only at the "
+                        "end, and faint lamps far off still add up, so a lamp lights the rooms beside its own. Brighter near lamps. "
+                        "Off: lamp light fades from the start, as before. Baking the lights at level load takes about a quarter "
+                        "longer. Re-bakes the lights.",
+                        [](const Settings &d){return d.bakedLights!=0&&d.lightModel==1;}),
+                    check("light_curve","Dark rooms stay readable",&s.lightCurve,
+                        "With whole-level lighting: light is shown the way a screen shows real light, so a dim room and the bright "
+                        "yard beside it can both be seen, and the eye has less to make up. Off: as before, darker and more contrasty.",
+                        [](const Settings &d){return d.bakedLights!=0&&d.lightModel==1;}),
+                    check("sun_bounce_strong","Sunlit floors light rooms",&s.sunBounceStrong,
+                        "With whole-level lighting: a patch of sun on a floor or wall lights the room round it as strongly as the "
+                        "sky does, so a room the sun shines into is lit by it. Off: the patch lights its room only faintly, and a "
+                        "colored carpet in the sun does not tint the room. Re-bakes the bounce.",
+                        [](const Settings &d){return d.bakedLights!=0&&d.lightModel==1&&d.sun!=0&&d.bounce!=0;}),
                     check("light_by_logic","Light by logic (test)",&s.lightByLogic,
                         "A test, with whole-level lighting: the light levels the mapper gave the rooms and yards set no brightness "
                         "at all. Every lamp shines in full by its artwork, whatever room it hangs in; daylight is the hour's, the "
@@ -604,6 +634,10 @@ std::vector<OptionGroup> optionGroups(Settings &s) {
                         "processor re-bakes a shot several times sooner than its graphics card.",
                         [](const Settings &d){return d.bakedLights!=0||d.sun!=0;}),
                     check("eye_adaptation","Eye adaptation",&s.eyeAdaptation,"The picture adapts to the light around you, as an eye does: a dim room opens up and its windows burn out, daylight reins it in. Off: the picture never changes by itself."),
+                    choice("eye_opens","Eye opens up to",&s.eyeOpens,{"1.7x","4x","8x"},{17,40,80},
+                        "How far the eye may open in the dark. 1.7x: the dark stays dark. 8x: a deep room lit only by a far doorway "
+                        "shows, with more of the bake's grain.",
+                        [](const Settings &d){return d.eyeAdaptation!=0;}),
                     check("flash_rooms","Flashes light the room",&s.flashRooms,
                         "A muzzle flash, a spark or an exploding barrel briefly lifts the light of the whole room it goes off in, "
                         "like Doom's own gun flash but only in that room: the far side of a pillar lights up too, the room next door does not.")}},
@@ -634,12 +668,26 @@ std::vector<OptionGroup> optionGroups(Settings &s) {
                         "The sheen and light painted into the weapon artwork are taken out, and the lights around you relight it: "
                         "their color, darker rounded edges, glowing rims against lights behind it, and highlights that slide over "
                         "the metal as you look around and the weapon bobs."),
-                    // Hidden for the release: the weapon pack isn't finished.
-                    hidden(choice("weapon_art","Weapon art",&s.weaponArt,{"Original","Model pack"},{0,1},
-                        "Model pack: weapon frames rendered from 3D models, with their true shape, gloss and roundness for the "
-                        "relighting, where the weapon pack beside the game has them. Frames it lacks, and any weapon a mod "
-                        "brings, stay as drawn.",
-                        [](const Settings &d){return d.weaponLighting!=0;}))}}}},
+                    check("weapon_materials","Weapon materials",&s.weaponMaterials,
+                        "Each part of the weapon and the hand holding it is relit as what it is made of: skin softens and warms at "
+                        "its edges, leather and cloth stay matte, iron and steel take sharp highlights and mirror the room, gold "
+                        "and gems shine in their own colour, and what the artwork paints as glowing glows. Off: one look for all of it.",
+                        hasWeaponMaterials),
+                    check("weapon_glow_light","Weapon glow light",&s.weaponGlowLight,
+                        "A weapon's glowing parts light the room around you while they show, as brightly as there is glow on "
+                        "screen (a burning blade, charged mana, lightning between the hands), and spill their light over the hand "
+                        "holding them.",
+                        [](const Settings &d){return hasWeaponMaterials(d)&&d.weaponMaterials!=0;}),
+                    check("weapon_underglow","Weapon underglow",&s.weaponUnderglow,
+                        "Over glowing nukage, slime or lava the weapon and hand are lit from below in its colour: most on "
+                        "what faces down and along the outline, toward the side the pool lies. Needs Emissive textures.",
+                        [](const Settings &d){return d.weaponLighting!=0;}),
+                    // (Not weapon_art: v0.8 hid the choice but saved it as Original into every file.)
+                    choice("weapon_pack","Weapon art",&s.weaponArt,{"Original","Model pack"},{0,1},
+                        "Model pack: the weapons lit by their true shape, from 3D models of every frame, where the weapon pack "
+                        "beside the game has them; id's drawings stay. Frames it lacks, and any weapon a mod brings, keep the "
+                        "shape guessed from the drawing. Needs Relit weapon.",
+                        [](const Settings &d){return d.weaponLighting!=0;})}}}},
             {"Sky and air",{
                 {"Sky",{
                     check("sky_layers","Sky depth",&s.skyLayers,
@@ -650,9 +698,19 @@ std::vector<OptionGroup> optionGroups(Settings &s) {
                         "panorama and just looks it up: much cheaper, and clouds step along a few times a second instead of "
                         "gliding. Chunky paints it at about DOOM's own pixels. Rain, fog and the flashlight stay live either way.",
                         [](const Settings &d){return d.skyLayers!=0;}),
+                    choice("planets","Planets",&s.planets,{"As painted","Real"},{0,1},
+                        "A planet painted in the sky drawn as a real one, where the engine knows the painting (Back to Saturn X's first "
+                        "episode): a lit sphere with its rings and moon, the planet's shadow across the rings, the air at its edge "
+                        "burning when the sun is behind it. Its sun moves on a little every map, from lit to a full eclipse over the "
+                        "episode, standing where each sky paints it as that sky begins."),
                     check("sun_disc","Sun in the sky",&s.sunDisc,"A faint sun disc and soft glow where the baked sunlight comes from, over the sky texture's brightest part.")}},
                 {"Air",{
-                    check("fog","Atmospheric fog",&s.fog,"Height fog and soft cloud layers derived from pits, liquids and damaging floors."),
+                    check("fog","Atmospheric fog",&s.fog,"A haze in the air, thicker in the rooms than out under the sky, in the light around it. Lamps keep their halo from bloom."),
+                    choice("air","Air",&s.air,{"Map's own","Clear","Thin","Normal","Thick"},{0,1,2,3,4},
+                        "How thick the haze lies. Map's own: as the map asks (its DERPINFO air), else Normal. Thin is half as thick, "
+                        "Thick twice, with wider halos round the lamps. Clear: no haze; the mist over liquids has its own switch.",
+                        [](const Settings &d){return d.fog!=0;}),
+                    check("liquid_mist","Mist over liquids",&s.liquidMist,"A low mist lying over water, nukage, lava and damaging floors, a hand's breadth deep. Off: their surfaces stand clear."),
                     check("sun_shafts","Sunbeams",&s.sunShafts,
                         "Soft shafts of sunlight slant down through ceiling holes and windows, where the dust motes glint. Needs sun shadows.",
                         [](const Settings &d){return d.sun!=0;}),
@@ -671,21 +729,11 @@ std::vector<OptionGroup> optionGroups(Settings &s) {
                         [](const Settings &d){return d.reflections!=0;})}},
                 {"Caustics",{
                     check("caustics","Caustics",&s.caustics,
-                        "Rippling light from water, nukage, slime, blood and lava on the walls around them; pattern taken from the level's liquid flat."),
+                        "Rippling light from water, nukage, slime, blood and lava on the walls that face them, drifting with the current and boiling where falls land."),
                     check("ceiling_caustics","Caustics on ceilings",&s.ceilingCaustics,"The ripples also play on the ceiling above water, nukage, slime and lava.",
-                        [](const Settings &d){return d.caustics!=0;}),
-                    check("caustics_computed","Computed caustics",&s.causticsComputed,
-                        "The light the liquid's waves actually gather, worked out from its flat at level load: soft near the water, "
-                        "sharp lines about 40 units up, broader above. Off shows the flat's own bright streaks.",
-                        [](const Settings &d){return d.caustics!=0;}),
-                    check("caustics_grow","Caustics grow with distance",&s.causticsGrow,
-                        "The shapes widen from 2 to 4 units per pixel the farther the light travels from the water; off keeps one unit per pixel like the floor.",
                         [](const Settings &d){return d.caustics!=0;}),
                     check("caustics_angle","Flashlight reflection angle",&s.causticsAngle,
                         "Water reflects more of the beam the flatter it strikes: aiming across a pool lights the walls, aiming straight down barely does.",
-                        [](const Settings &d){return d.caustics!=0;}),
-                    check("caustics_sway","Caustic sway",&s.causticsSway,
-                        "The pattern sways with the wave slope, more the higher up the wall, like light dancing under a bridge.",
                         [](const Settings &d){return d.caustics!=0;}),
                     check("caustics_sprites","Caustics on monsters and things",&s.causticsSprites,
                         "Monsters, items and decorations near water, nukage, slime and lava catch the ripples too, in their own colors.",
@@ -706,7 +754,21 @@ std::vector<OptionGroup> optionGroups(Settings &s) {
                         "Doom pixels, thousands a frame where a view holds much shore. In the liquid: the liquid's own texels light up "
                         "instead, at no cost; finer far away, and gone in the distance."),
                     check("splashes","Splashes",&s.splashes,"Ripple rings where things land, wade or are shot in liquids, and spouts where shots and projectiles hit them. "
-                        "Things standing in liquids sink in; nukage, slime, blood and lava splash thick and bubble.")}}}},
+                        "Things standing in liquids sink in; nukage, slime, blood and lava splash thick and bubble."),
+                    check("waterfall_foam","Waterfall foam",&s.waterfallFoam,
+                        "Where a waterfall comes down, foam churns at the bottom of the falling water and on the water below, pushed out "
+                        "from the fall to a ragged edge, and drops fly off the curtain; taller falls churn harder. Waterfalls onto dry "
+                        "ground only spray a little."),
+                    choice("water_flow","Flowing water",&s.waterFlow,{"Off","Per sector","Smooth"},{0,1,2},
+                        "A level's water is one: water that pours over a step, falls from a wall or feeds a waterfall flows, "
+                        "heading for the edges it spills over and drifting away from where falls land, and the falls themselves pour "
+                        "down. Water nothing flows into or out of stays still and mirrors the room. Per sector: each stretch of water "
+                        "slides one way, as the game's own currents do. Smooth: the water bends and slows along one flow across the "
+                        "level. Drawn only: currents push you only where the game says."),
+                    choice("waterfall_lips","Waterfall lips",&s.waterfallLips,{"Square","Round","Rounder"},{0,4,6},
+                        "Where flowing water pours over a step, it rolls over the edge in a curve and falls a little clear of the rock "
+                        "instead of turning a knife-edged corner. Drawn only: you still walk and shoot against the square steps. "
+                        "Steps that lifts, stairs or switches move stay square.")}}}},
             {"Combat",{
                 {"Blood",{
                     choice("blood_level","Blood",&s.bloodLevel,{"Off","Splats","Full"},{0,1,2},
@@ -723,7 +785,7 @@ std::vector<OptionGroup> optionGroups(Settings &s) {
                         "The marks follow the monster's animation. Close hits widen a hole; seen from the side it closes. "
                         "Drawing only: the monster is hit as always.")}},
                 {"Deaths",{
-                    choice("deaths","Deaths",&s.deaths,{"Classic","Varied","Procedural falls","Ragdolls","Ragdolls, Hollywood"},{0,1,2,3,4},
+                    fits(choice("deaths","Deaths",&s.deaths,{"Classic","Varied","Procedural falls","Ragdolls","Ragdolls, Hollywood"},{0,1,2,3,4},
                         "Classic: the game's own death frames. Varied: no two monsters die alike, the frames retimed (a snap, a hesitation, "
                         "a slump), turned off the middle or stepped back by the push. Procedural falls: monsters on two legs fall a way "
                         "their drawings never show, on joints placed by hand or found in the art, knocked down by the hit. Ragdolls: "
@@ -732,6 +794,7 @@ std::vector<OptionGroup> optionGroups(Settings &s) {
                         "Hollywood: shots punch harder and spin the body as struck, and explosions send it flying off walls and "
                         "columns, gibs included; each thrown body keeps track of twice the floor around it, so big blasts cost more "
                         "CPU, and the Arch-vile raises the game's corpse where the monster died, not where its body landed. Drawing only."),
+                        deathsOffered),
                     choice("ragdoll_pixels","Ragdoll pixels",&s.ragdollPixels,
                         {"Nearest","Anchored","Coverage","Coverage, steady","Blended","Blended, steady"},{0,1,2,3,4,5},
                         "How a ragdoll is drawn back into Doom pixels each time it moves. id drew every frame by hand; a ragdoll's "

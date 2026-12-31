@@ -70,3 +70,18 @@ void liquidMirror(inout vec4 color,vec3 albedo) {
     // Calm stretches mirror a little more clearly than rough ones.
     color.rgb=mix(color.rgb,mirrored,(mix(0.18,0.35,clear)+0.42*pow(grazing,3.0))*mix(1.15,0.85,rough)*mix(mix(0.55,0.85,clear),1.0,bright)*mix(mix(0.15,0.5,clear),1.0,near));
 }
+// Flowing water (vTint.g -1: geometry.cpp, Game_FlatScroll) mirrors nothing: the one
+// mirror plane jumped from strip to strip of a river at its own heights. It shines
+// instead with the light already on it, caught by its wave crests: the texels brighter
+// than the flat's average (frameMean), so the sheen keeps to Doom's texel grid, runs
+// with the current and churns with the animation, over troughs left dark. Strongest
+// where the view skims the water, as a mirror would be; far off, where the artwork
+// fades into its average, the crests merge into a broad shine. light: the light on it.
+void flowSheen(inout vec4 color,vec3 albedo,vec3 light) {
+    float grazing=1.0-saturate(abs(normalize(c.eye.xyz-vWorld).z));
+    float mean=dot(frameMean.rgb,vec3(0.299,0.587,0.114));
+    float crest=saturate((texelLuma(ivec2(floor(vUV-flowShift)))-mean)*4.0);   // the crest travels with the water (world/flow.glsl)
+    float caught=mix(crest,0.35,smoothstep(192.0,1024.0,vDistance));
+    float hue=max(max(albedo.r,albedo.g),max(albedo.b,0.05));
+    color.rgb+=light*mix(vec3(1),albedo/hue,0.35)*caught*(0.06+0.5*pow(grazing,3.0));
+}

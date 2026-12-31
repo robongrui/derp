@@ -46,7 +46,7 @@ struct Spread {
     }
 };
 float shown(const uint8_t *light,const uint8_t *bounce) {
-    float direct[3]={light[0]/255.0f*2,light[1]/255.0f*2,light[2]/255.0f*2},again[3]={bounce[0]/255.0f*2,bounce[1]/255.0f*2,bounce[2]/255.0f*2};
+    float direct[3],again[3];lightFromBytes(light,direct);lightFromBytes(bounce,again);
     return bakeShoulder(bakeLuminance(direct),bakeHeadroom(0))+bakeLuminance(again)*bounceStrength;
 }
 bool passage(int sector) {return Rooms_Kind(sector)==ROOM_OPENING||Rooms_Door(sector,nullptr);}
@@ -151,6 +151,6 @@ float yardLevelNow(const sector_t *sector) {
     int steady=std::max(1,lampPeakLevel((int)index));
     return yard[index]*std::clamp(lampLightLevel(sector)/(float)steady,0.0f,1.0f);
 }
-float daylightLevel(float mapped) {return lightByLogic()?std::clamp(levelMood().outdoor,0.12f,1.0f):mapped;}
+float daylightLevel(float mapped) {return lightByLogic()?std::clamp(levelMood().outdoor,0.03f,1.0f):mapped;}
 void roomFillShutdown() {fill.clear();yard.clear();fillSerial=~0u;}
 } // namespace doom3d

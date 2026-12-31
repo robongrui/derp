@@ -30,10 +30,10 @@ vec3 layerColor(float index) {return texelFetch(palette,ivec2(int(round(index*25
 int wrapColumn(int x,int w) {return x-w*int(floor(float(x)/float(w)));}
 // The painting's size (the layers texture less its eight rows of settings).
 ivec2 depthSize() {ivec2 s=textureSize(layers,0);return ivec2(s.x,s.y-layerRows);}
-float radPerColumn(ivec2 size) {return 6.2831853/(4.0*float(size.x));}
+float radPerColumn(ivec2 size) {return 6.2831853/1024.0;}   // 1024 texels a turn, whatever the painting's width (vanilla's)
 // Texel column (going on round the horizon, four paintings to a turn) of a
 // map position q, as from the reference eye; the row from its height too.
-float aroundU(vec2 q,ivec2 size) {return -atan(q.y,q.x)/6.2831853*float(size.x)*4.0;}
+float aroundU(vec2 q,ivec2 size) {return -atan(q.y,q.x)/6.2831853*1024.0;}
 float ridgeRise(float row,ivec2 size) {return ridgeShrink*(skyHorizon()-row/float(size.y))/skyScale();}
 float paintedRow(vec3 p,ivec2 size) {return (skyHorizon()-p.z/max(length(p.xy),1.0)/ridgeShrink*skyScale())*float(size.y);}
 float floorHeight() {return -c.skyExtent.w*c.skyShape.x;}
@@ -71,6 +71,9 @@ float rockShade(int x,vec2 q,float z,ivec2 size) {
 // after this file).
 float buildingGround(vec2 q,float r,int ring,ivec2 size,out vec4 which);
 vec3 buildingColor(vec3 p,vec3 o,int ring,ivec2 size,vec4 which);
+bool spaceBehind();                     // sky/space.glsl: BTSX E2's space behind the towers
+vec3 spaceBackdrop(vec3 ray,vec2 uv);   // sky/ridge.glsl
+vec3 spaceRamp(float f);                // sky/space.glsl
 vec3 citySkyColor(float rise);
 vec3 hellOverhead();
 vec3 cityHeavens(vec3 o,vec3 ray,ivec2 size);
@@ -83,6 +86,10 @@ vec3 hellSample(vec2 uv,ivec2 size);
 bool spireSky();
 float traceSpire(vec3 o,vec3 ray,ivec2 size);
 vec3 spireColor(vec3 p,vec3 o,ivec2 size);
+bool domeSky();   // sky/dome_frame.glsl
+float traceDome(vec3 o,vec3 ray,ivec2 size);
+vec3 domeColor(vec3 p,vec3 o,ivec2 size);
+float seaSway(float row);   // sky/sea.glsl
 float towerGround(vec2 q,float z,float r,int ring,ivec2 size,out vec4 which) {
     if(citySky())return buildingGround(q,r,ring,size,which);
     float set=ring==0?1.0-0.25*rockShade(int(floor(aroundU(q,size))),q,z,size):1.0;
@@ -133,7 +140,7 @@ float rockLimit(int first,int count,int ring,ivec2 size) {
 // inside of a cone is convex: a straight way with both ends in it never leaves.
 // Open sky costs this, not a march that finds nothing.
 bool overRock(vec3 a,vec3 b,int ring,ivec2 size) {
-    float from=aroundU(a.xy,size),turn=4.0*float(size.x),way=aroundU(b.xy,size)-from;
+    float from=aroundU(a.xy,size),turn=1024.0,way=aroundU(b.xy,size)-from;
     way-=turn*round(way/turn);
     int first=int(floor(min(from,from+way)))-1,last=int(floor(max(from,from+way)))+1;
     float limit=rockLimit(first,last-first+1,ring,size);
@@ -202,7 +209,7 @@ vec3 layerBlend(vec2 uv,int ch,uint mask,ivec2 size) {
 // The baked light (sky_light.cpp, four paintings round; the lower half where
 // snow can lie) at painting position uv of the four, a texel's own.
 vec4 lightBlend(vec2 uv,int lower,ivec2 size) {
-    return texelFetch(layerLight,ivec2(wrapColumn(int(floor(uv.x)),4*size.x),clamp(int(floor(uv.y)),0,size.y-1)+lower*size.y),0);
+    return texelFetch(layerLight,ivec2(wrapColumn(int(floor(uv.x)),1024),clamp(int(floor(uv.y)),0,size.y-1)+lower*size.y),0);
 }
 // A tower texel (row y, on ring's towers at p; fromTop rows under its
 // painted crest) lit as sky_light.cpp baked it for the sun as it stands,
@@ -221,6 +228,21 @@ float towerShadow(vec3 p) {
 }
 vec3 litTower(vec3 color,float y,float fromTop,int ring,vec3 p,vec3 o,ivec2 size) {
     vec2 at=vec2(aroundU(p.xy,size),y);
+    // BTSX E2's ridge against space: the glow is behind it all the way round, so no light falls on the
+    // faces seen (a sun from one side lit the far side's faces orange): only the dim sky's on them, the
+    // glow catching the crests, and the distance in space's own dark, not the painting's lava mist.
+    if(spaceBehind()) {
+        vec4 bakedSky=lightBlend(at,0,size)*1.5;
+        float skyLit=ring==0?bakedSky.g:bakedSky.a;
+        // The baked sky light gives the rock its form (its occlusion: hollows dark, open faces lit), in
+        // the colour of the glow round it; the glow catching the crests broad, the very edge brightest.
+        vec3 glow=c.skyRidge[0].rgb;
+        vec3 glowTint=mix(vec3(1.0),glow/max(max(glow.r,glow.g),max(glow.b,1e-3)),0.5);
+        color*=(0.12+0.95*skyLit*skyLit)*glowTint;
+        color+=glow*saturate(1.0-fromTop/1.5)*0.15*(ring==0?1.0:0.6);   // a thin warm edge only: the ridge needs little glow
+        float distance=length(p-o)/c.skyShape.x;
+        return mix(color,spaceRamp(0.3)*0.7,0.3*(1.0-exp(-distance/3.0)));
+    }
     vec4 baked=lightBlend(at,0,size)*1.5,snowBake=lightBlend(at,1,size);
     vec2 light=ring==0?baked.rg:baked.ba,snowAt=ring==0?snowBake.rg:snowBake.ba;
     float on=(ring==0?0.85:0.5)*saturate(c.sun.w*1.5);
@@ -356,9 +378,11 @@ vec3 depthSky(vec2 uv,ivec2 size,vec3 ray) {
     // mountains, show it: a slow bend over the whole turn makes each copy its
     // own (whole turns of noise, so no seam).
     if(cloudSky()) {
-        float turn=uv.x/(4.0*float(size.x));
+        float turn=uv.x/1024.0;
         uv+=vec2(44.0,10.0)*(vec2(layerNoise(turn*7.0,7,901u),layerNoise(turn*5.0,5,907u))-0.5);
     }
+    // Under the sea its bands are water, and sway (sky/sea.glsl).
+    if(c.sea.x>0.0&&domeSky())uv.x+=seaSway(uv.y);
     // Hell's art is faces, and mirrored they were a mess: it ends at its top
     // edge, in a deep glow the smoke's lid lies over (sky/cloud_volume.glsl).
     if(hellSky()) {
@@ -368,7 +392,7 @@ vec3 depthSky(vec2 uv,ivec2 size,vec3 ray) {
     vec3 color=skyLayer(vec2(uv.x,abs(uv.y)),size);   // mirrored once up to where the ceiling has taken over
     float overhead=ray.z>0.0?smoothstep(0.08*h,-0.25*h,uv.y):0.0;
     if(overhead<=0.0)return color;
-    vec2 q=ray.xy/max(ray.z,1e-3)*0.5*h,m=mod(q,vec2(4.0*float(size.x),h));
+    vec2 q=ray.xy/max(ray.z,1e-3)*0.5*h,m=mod(q,vec2(1024.0,h));
     m.y=m.y<0.5*h?m.y:h-m.y;   // the upper half, mirrored
     // Smooth up there: its texels, stretched overhead, read as blocks.
     vec2 at=vec2(m.x,m.y+0.5);
@@ -383,7 +407,7 @@ vec3 depthSky(vec2 uv,ivec2 size,vec3 ray) {
 // ray the tower stands (1e30 none), for the cloud deck sky.frag lays over it.
 vec3 skyDepth(vec3 ray,vec2 uv,out float solid) {
     ivec2 size=depthSize();
-    vec3 o=c.eye.xyz-c.skyLayers.xyz,color=citySky()?cityHeavens(o,ray,size):depthSky(uv,size,ray);
+    vec3 o=c.eye.xyz-c.skyLayers.xyz,color=citySky()?cityHeavens(o,ray,size):spaceBehind()?spaceBackdrop(ray,uv):depthSky(uv,size,ray);
     if(fieldSky()&&!hellSky()&&!citySky())color=volumeBackdrop(color,ray);   // hell's art is its sky, the city's its fires' glow
     vec4 which;
     solid=1e30;
@@ -391,7 +415,11 @@ vec3 skyDepth(vec3 ray,vec2 uv,out float solid) {
     // A spire stands before the clouds (but its top up in the deck is
     // the deck's to cover: no solid there). The painted field goes by real
     // distance instead: what lies nearer than the spire crosses in front.
-    if(spireSky()) {
+    // Under the sea the spire is the dome's frame (sky/dome_frame.glsl): nearest of all.
+    if(domeSky()) {
+        float s=traceDome(o,ray,size);
+        if(s>0.0) {solid=s;return domeColor(o+ray*s,o,size);}
+    } else if(spireSky()) {
         float s=traceSpire(o,ray,size);
         if(s>0.0) {vec3 p=o+ray*s;solid=fieldSky()||p.z<cloudDeck*c.skyShape.x?s:1e30;return spireColor(p,o,size);}
     }
@@ -419,7 +447,7 @@ vec3 skyDepth(vec3 ray,vec2 uv,out float solid) {
     }
     if(near||cloudSky()||citySky()||hellSky())return color;   // no valley mist in hell: pale, it lay across the fire
     float clouds=circleExit(o.xy,ray.xy,c.skyShape.w);
-    if(clouds>0.0)color=ringClouds(color,o+ray*clouds,size,ray);
+    if(clouds>0.0&&!spaceBehind())color=ringClouds(color,o+ray*clouds,size,ray);   // no cloud ring in space
     float m=circleExit(o.xy,ray.xy,c.skyShape.y);
     if(m>0.0)color=ringMist(color,o+ray*m,size);
     return color;

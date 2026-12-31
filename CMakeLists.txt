@@ -59,6 +59,7 @@ set(DOOM_SOURCES
     linuxdoom-1.10/f_library.c
     linuxdoom-1.10/f_wipe.c
     linuxdoom-1.10/g_game.c
+    linuxdoom-1.10/g_mapsky.c
     linuxdoom-1.10/hu_lib.c
     linuxdoom-1.10/hu_stuff.c
     linuxdoom-1.10/info.c
@@ -191,6 +192,7 @@ endif()
 add_library(doom_game INTERFACE)
 target_sources(doom_game INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/platform/games/doom/profile.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/platform/games/doom/materials.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/platform/games/doom/weapons.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/platform/games/doom/authored.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/platform/games/doom/map_fixes.c")
 target_link_libraries(doom_game INTERFACE doom_core)
@@ -239,6 +241,7 @@ endif()
 add_library(heretic_game INTERFACE)
 target_sources(heretic_game INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/platform/games/heretic/profile.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/platform/games/heretic/materials.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/platform/games/heretic/weapons.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/heretic/i_derp.c")
 target_link_libraries(heretic_game INTERFACE heretic_core)
 
@@ -353,6 +356,8 @@ if(DOOM_BUILD_SDL)
         platform/scene3d/atmosphere.cpp
         platform/scene3d/bake_atlas.cpp
         platform/scene3d/bake_bounce.cpp
+        platform/scene3d/bounce_albedo.cpp
+        platform/scene3d/bounce_dome.cpp
         platform/scene3d/bake_cache.cpp
         platform/scene3d/bake_indirect.cpp
         platform/scene3d/bake_moved.cpp
@@ -364,6 +369,7 @@ if(DOOM_BUILD_SDL)
         platform/scene3d/gpu_bakes.cpp
         platform/scene3d/gpu_lights.cpp
         platform/scene3d/glass_light.cpp
+        platform/scene3d/glow_finder.cpp
         platform/scene3d/blood.cpp
         platform/scene3d/blood_art.cpp
         platform/scene3d/blood_layer.cpp
@@ -427,14 +433,23 @@ if(DOOM_BUILD_SDL)
         platform/scene3d/exposure.cpp
         platform/scene3d/geometry.cpp
         platform/scene3d/images.cpp
+        platform/scene3d/stock_art.cpp
+        platform/scene3d/sky_planet.cpp
+        platform/scene3d/sky_space.cpp
         platform/scene3d/lit_paint.cpp
         platform/scene3d/light_rooms.cpp
         platform/scene3d/impacts.cpp
         platform/scene3d/lights.cpp
         platform/scene3d/liquids.cpp
+        platform/scene3d/waterfall_foam.cpp
+        platform/scene3d/water_lips.cpp
+        platform/scene3d/water_flow.cpp
+        platform/scene3d/water_mist.cpp
         platform/scene3d/puddles.cpp
         platform/scene3d/loading.cpp
         platform/scene3d/map.cpp
+        platform/scene3d/fake_flats.cpp
+        platform/scene3d/lighthouse.cpp
         platform/scene3d/map_info.cpp
         platform/scene3d/relight.cpp
         platform/scene3d/scene.cpp
@@ -470,9 +485,11 @@ if(DOOM_BUILD_SDL)
         platform/scene3d/surface_light_keep.cpp
         platform/scene3d/profile_knobs.cpp
         platform/scene3d/thing_light.cpp
+        platform/scene3d/decoration_light.cpp
         platform/scene3d/thing_view.cpp
         platform/scene3d/weapon.cpp
         platform/scene3d/weapon_pack.cpp
+        platform/scene3d/weapon_materials.cpp
         platform/scene3d/status_bar.cpp
         platform/scene3d/hourglass.cpp
         platform/scene3d/muzzle_fire.cpp
@@ -483,6 +500,7 @@ if(DOOM_BUILD_SDL)
         platform/scene3d/lamp_sheets.cpp
         platform/scene3d/sun.cpp
         platform/scene3d/sun_aim.cpp
+        platform/scene3d/climate_keep.cpp
         platform/scene3d/wind.cpp
         platform/scene3d/climate.cpp
         platform/scene3d/ground_heat.cpp
@@ -650,6 +668,15 @@ if(DOOM_BUILD_SDL)
                     "$<TARGET_FILE_DIR:doom>/derp-cries.wad")
         endif()
     endif()
+    # The weapons' shapes (platform/weapon-pack, scene3d/weapon_pack.cpp), shipped with the game:
+    # a folder beside it, or in the app's Resources, where SDL_GetBasePath points on the Mac.
+    if(APPLE)
+        set(weapon_pack_dir "$<TARGET_BUNDLE_DIR:doom>/Contents/Resources/weapon-pack")
+    else()
+        set(weapon_pack_dir "$<TARGET_FILE_DIR:doom>/weapon-pack")
+    endif()
+    add_custom_command(TARGET doom POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/platform/weapon-pack" "${weapon_pack_dir}")
     # The spoken lines (barks/derp-voices.wad: a separate download, not in git,
     # made by scripts/add_voices.py), beside the game if it is here to copy: on the Mac in
     # the app's Resources, where the game looks first (d_main.c, VoicePack).
@@ -733,7 +760,7 @@ if(DOOM_BUILD_SDL)
         platform/launcher/play_page.c platform/launcher/launcher_widgets.c platform/launcher/launcher_font.c
         platform/launcher/games.c platform/launcher/find_wads.c platform/launcher/sort_files.c
         platform/launcher/load_list.c platform/launcher/launcher_cfg.c platform/launcher/game_args.c
-        platform/launcher/paths.c platform/launcher/scroll_list.c platform/launcher/settings_page.cpp
+        platform/launcher/paths.c platform/launcher/scroll_list.c platform/launcher/repainted.c platform/launcher/settings_page.cpp
         platform/settings_panel.cpp platform/settings_costs.cpp platform/settings_presets.cpp platform/wad_probe.c)
     target_include_directories(derp-launcher PRIVATE platform linuxdoom-1.10)
     target_link_libraries(derp-launcher PRIVATE SDL3::SDL3 doom_options)
@@ -762,7 +789,7 @@ if(DOOM_BUILD_SDL)
     if(BUILD_TESTING)
         add_executable(doom-launcher-tests tests/launcher.c tests/launcher_settings.cpp platform/launcher/games.c platform/launcher/sort_files.c
             platform/launcher/load_list.c platform/launcher/launcher_cfg.c platform/launcher/game_args.c
-            platform/launcher/paths.c platform/launcher/find_wads.c platform/launcher/scroll_list.c platform/wad_probe.c
+            platform/launcher/paths.c platform/launcher/find_wads.c platform/launcher/scroll_list.c platform/launcher/repainted.c platform/wad_probe.c
             platform/launcher/settings_page.cpp platform/launcher/launcher_widgets.c platform/launcher/launcher_font.c
             platform/settings_panel.cpp platform/settings_costs.cpp platform/settings_presets.cpp)
         target_include_directories(doom-launcher-tests PRIVATE platform linuxdoom-1.10)

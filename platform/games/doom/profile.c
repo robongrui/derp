@@ -118,6 +118,9 @@ void Game_LightSwings(game_swing_visit visit, void *data)
         { glow_t *l = (glow_t *)th; sector = l->sector; low = l->minlight; high = l->maxlight; smooth = 1; }
         else if (th->function.acp1 == (actionf_p1)T_FireFlicker)
         { fireflicker_t *l = (fireflicker_t *)th; sector = l->sector; low = l->minlight; high = l->maxlight; smooth = 1; }
+        /* A flicker darker than its neighbours (low = darkest neighbour + 16, above the
+           sector's own level) swings between the two all the same: still a swing. */
+        if (low > high) { int t = low; low = high; high = t; }
         if (sector && high > low) visit((int)(sector - sectors), low, high, smooth, data);
     }
 }
@@ -254,6 +257,10 @@ int Game_MeleeWeapon(const struct mobj_s *shooter)
 int Game_LookPitch(float *pitch) { (void)pitch; return 0; }
 void Game_Look(float delta) { (void)delta; }
 
+/* Its textures are dark: in linear light a riser lit by the floor in front of
+   it went black (E1M1's stair room, owner 2026-11-27). */
+int Game_BounceAsDrawn(void) { return 1; }
+
 int Game_Sprite(game_sprite_role role)
 {
     switch (role)
@@ -296,6 +303,8 @@ int Game_NukageRain(void) { return P_NukageRain (); }
 void Game_SetPhobosRules(int player, int enemies, int air, int recoil)
 { phobosplayer = player; phobosenemies = enemies; phobosair = air; phobosrecoil = recoil != 0; }
 int Game_Phobos(void) { return P_Phobos (); }
+int Game_UnderSea(void) { return 0; }
+float Game_OpenGroundRays(void) { return 0; }
 float Game_PhobosGravity(void) { return DerpInfo_Map.gravity >= 0 ? P_PhobosPull () : 1.49e-4f; }
 void Game_WorldShift(float *dx, float *dy, float *dz) { P_LibraryShift (dx, dy, dz); }
 int Game_Carried(const struct mobj_s *thing) { return P_LibraryCarried (thing); }
@@ -474,12 +483,24 @@ int Game_SurfaceGloss(void) { return 0; }
 int Game_HeroLight(void) { return 0; }
 
 int Game_SectorWind(int special, float *east, float *north) { (void)special; *east = *north = 0; return 0; }
+/* W1 and S1, 8-unit and turbo 16-unit steps (p_spec.c, p_switch.c). */
+int Game_StairSpecial(int special) { return special == 7 || special == 8 || special == 100 || special == 127; }
+/* Teleports (39, 97, 125, 126) and light changes leave the heights alone. */
+int Game_SpecialMoves(int special)
+{
+    switch (special)
+    {
+    case 12: case 13: case 17: case 35: case 39: case 79: case 80: case 81: case 97: case 104: case 125: case 126: case 138: case 139: return 0;
+    }
+    return special != 0;
+}
 
 extern boolean menuactive, chat_on;
 int Game_TakesText(void) { return menuactive || chat_on; }
 
 /* DOOM's light amplification visor is a colormap, not a flame. */
 int Game_Torch(float *flame) { *flame = 0; return 0; }
+int Game_FlatScroll(int sector, int tic, int *turns, int *moved) { (void)sector; (void)tic; *turns = *moved = 0; return 0; }
 
 extern boolean d_wiping;
 boolean M_DrawsBelow(int y);
@@ -491,6 +512,7 @@ int Game_StatusBarTop(void)
     return SCREENHEIGHT - 32;
 }
 const char *Game_BorderFlat(void) { return gamemode == commercial ? "GRNROCK" : "FLOOR7_2"; }
+float Game_FullScreenWeaponDrop(void) { return 0; }
 
 int Game_SlowRules(void) { return P_FocusRules(); }
 int Game_SlowCosts(void) { return P_FocusCosts(); }
@@ -602,4 +624,10 @@ int Game_StartLift(int tag)
     line_t line = {0};
     line.tag = (short)tag;
     return tag ? EV_DoPlat(&line, perpetualRaise, 0) : 0;
+}
+int Game_StartCrusher(int tag)
+{
+    line_t line = {0};
+    line.tag = (short)tag;
+    return tag ? EV_DoCeiling(&line, fastCrushAndRaise) : 0;
 }

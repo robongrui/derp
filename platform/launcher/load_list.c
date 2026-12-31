@@ -8,6 +8,7 @@
 #include "load_list.h"
 #include "games.h"
 #include "../wad_probe.h"
+#include "repainted.h"
 
 launcher_wad *Launcher_Current(launcher_state *state)
 {
@@ -213,7 +214,7 @@ int LoadList_FittingWad(const launcher_state *state, int numbered, int kind)
     return best;
 }
 
-void LoadList_Check(const launcher_state *state, launcher_check *check)
+void LoadList_Check(const launcher_state *state, launcher_check *check, int accepted)
 {
     memset(check, 0, sizeof(*check));
     check->other_wad = -1;
@@ -277,6 +278,28 @@ void LoadList_Check(const launcher_state *state, launcher_check *check)
         return;
     }
     SDL_free(program);
+    /* A conversion that paints its own pictures over the game's texture names (Batman Doom):
+       the lights, materials and sounds that go by those names go wrong. The worst one is named. */
+    if (!(accepted & CHECK_ACCEPTED_REPAINTED))
+    {
+        int worst = 0, worst_addon = -1;
+        for (int i = 0; i < wad->addon_count; ++i)
+        {
+            const launcher_addon *addon = &wad->addons[i];
+            if (addon->missing || addon->kind != ADDON_WAD) continue;
+            int count = Repainted_Count(wad->path, addon->path);
+            if (count > worst) { worst = count; worst_addon = i; }
+        }
+        if (worst >= REPAINTED_WARN)
+        {
+            check->problem = CHECK_REPAINTED;
+            /* Two lines in the notice: the count goes to the log. */
+            snprintf(check->text, sizeof(check->text), "%s puts new art under %s's texture names. It may look weird.",
+                     wad->addon_count > 1 ? "A custom WAD" : "This WAD", game->title);
+            SDL_Log("%s repaints %d of %s's wall patches and flats", Launcher_FileName(wad->addons[worst_addon].path), worst, game->title);
+            return;
+        }
+    }
     if (missing)
     {
         check->problem = CHECK_MISSING;

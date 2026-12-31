@@ -16,7 +16,8 @@ namespace doom3d {
 void hourglassDraw(StatusBarDraw &draw,const unsigned *palette);   // hourglass.cpp
 static float drop=0;
 static int screenW=0,screenH=0;
-float weaponDrop() {return drop;}
+// Beside a narrow bar (below), and the game's own lowering for a full-screen view (Heretic's).
+float weaponDrop() {return drop+Game_FullScreenWeaponDrop();}
 void setScreenSize(int width,int height) {screenW=width;screenH=height;}
 
 ScreenLayout screenLayout(int w,int h) {

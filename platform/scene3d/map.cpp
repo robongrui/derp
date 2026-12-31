@@ -21,14 +21,53 @@ std::vector<Point> clip(const std::vector<Point> &poly,Point origin,Point direct
     Point a=poly.back(); double da=distance(a);
     for(Point b:poly) {
         double db=distance(b);
+        // The cut is where the edge crosses the line. An edge along the line, one end inside the
+        // tolerance and the other just past it, crosses off its own ends: the point landed far out on
+        // the line's extension and folded the polygon back on itself (a spike that failed every
+        // cell's inside test, BTSX E1 MAP01's unlit floor). There the end that stays is the cut.
         if((da>=-0.01)!=(db>=-0.01)) {
             double t=da/(da-db);
-            out.push_back({(float)(a.x+(b.x-a.x)*t),(float)(a.y+(b.y-a.y)*t)});
+            if(t>0&&t<1)out.push_back({(float)(a.x+(b.x-a.x)*t),(float)(a.y+(b.y-a.y)*t)});
         }
         if(db>=-0.01) out.push_back(b);
         a=b; da=db;
     }
     return out;
+}
+// How much floor of its sector a piece of a leaf's cell holds more than a unit past the wall line
+// (a, direction) that would cut the piece away: rows half a unit apart, the sector's area found
+// even-odd from its own lines.
+static float floorInPiece(const sector_t *sector,const std::vector<Point> &piece,Point a,Point direction) {
+    float length=std::hypot(direction.x,direction.y);if(length<1e-6f)return 0;
+    float y0=1e9f,y1=-1e9f;
+    for(Point p:piece){y0=std::min(y0,p.y);y1=std::max(y1,p.y);}
+    constexpr float step=0.5f;
+    float area=0;std::vector<float> xs;
+    for(float y=y0+step/2;y<y1;y+=step) {
+        float lo=1e9f,hi=-1e9f;   // the piece's span on this row (it is convex)
+        for(size_t n=0;n<piece.size();++n) {
+            Point p=piece[n],q=piece[(n+1)%piece.size()];
+            if((p.y>y)==(q.y>y))continue;
+            float x=p.x+(y-p.y)*(q.x-p.x)/(q.y-p.y);lo=std::min(lo,x);hi=std::max(hi,x);
+        }
+        // More than a unit past the line: direction x (p-a) > length, linear in x along the row.
+        float c0=direction.x*(y-a.y)+direction.y*a.x;
+        if(std::abs(direction.y)<1e-6f) {if(c0<=length)continue;}
+        else if(direction.y>0)hi=std::min(hi,(c0-length)/direction.y);
+        else lo=std::max(lo,(c0-length)/direction.y);
+        if(hi<=lo)continue;
+        xs.clear();
+        for(int n=0;n<sector->linecount;++n) {
+            const line_t *line=sector->lines[n];
+            if(line->frontsector==line->backsector)continue;
+            float ax=units(line->v1->x),ay=units(line->v1->y),bx=units(line->v2->x),by=units(line->v2->y);
+            if((ay>y)==(by>y))continue;
+            xs.push_back(ax+(y-ay)*(bx-ax)/(by-ay));
+        }
+        std::sort(xs.begin(),xs.end());
+        for(size_t n=0;n+1<xs.size();n+=2)area+=std::max(0.0f,std::min(hi,xs[n+1])-std::max(lo,xs[n]))*step;
+    }
+    return area;
 }
 static void partition(unsigned node,const std::vector<Point> &poly,int depth=0) {
     if(poly.size()<3) return;
@@ -42,6 +81,11 @@ static void partition(unsigned node,const std::vector<Point> &poly,int depth=0) 
         // neighbor. Solid walls cut along their whole linedef, where the
         // wall is drawn, not the seg: a seg of a split line strays the same
         // way and would leave a sliver of void between flat and wall.
+        // A cut runs along the wall's whole line, past its ends. A short wall (a
+        // pillar's corner) whose line runs on through open floor of the cell
+        // would cut that floor away too, a hole in floor and sky alike (Heretic
+        // E1M1's courtyard water by the brazier, Doom E1M6's nukage): such a cut
+        // is left out, and the void it held stays behind the pillar's walls.
         auto shape=poly; const subsector_t &sub=subsectors[leaf];
         for(int i=0;i<sub.numlines;++i) {
             const seg_t &seg=segs[sub.firstline+i];
@@ -52,6 +96,8 @@ static void partition(unsigned node,const std::vector<Point> &poly,int depth=0) 
                 if((lb.x-la.x)*(b.x-a.x)+(lb.y-la.y)*(b.y-a.y)<0)std::swap(la,lb);
                 a=la;b=lb;
             }
+            auto gone=clip(shape,a,{b.x-a.x,b.y-a.y},false);
+            if(gone.size()>=3&&floorInPiece(sub.sector,gone,a,{b.x-a.x,b.y-a.y})>4)continue;
             shape=clip(shape,a,{b.x-a.x,b.y-a.y},true);
         }
         floors[leaf]=std::move(shape); return;
@@ -159,14 +205,9 @@ static void classifySectorMist() {
         const sector_t &sector=sectors[i];auto &mist=sectorMist[i];
         heights.push_back(units(sector.floorheight));
         mist.outdoor=sector.ceilingpic==skyflatnum;
-        float lowestNeighbor=1e9;bool hasNeighbor=false;
-        for(int j=0;j<sector.linecount;++j) {
-            const line_t &line=*sector.lines[j];
-            const sector_t *neighbor=line.frontsector==&sector?line.backsector:line.frontsector;
-            if(!neighbor||neighbor==&sector)continue;
-            hasNeighbor=true;lowestNeighbor=std::min(lowestNeighbor,units(neighbor->floorheight));
-        }
-        mist.pit=hasNeighbor&&lowestNeighbor-units(sector.floorheight)>=24;
+        // No mist in dry pits any more: a sector 24 units under all its neighbours at load is
+        // as often a recess, a step or a lift as a pit, and in BTSX's detail it lay in pockets
+        // all over the floors, and stayed on a lift that had risen flush. Liquids keep theirs.
         int lump=firstflat+sector.floorpic;
         game_liquid liquid=liquidFlat(sector.floorpic);
         mist.liquid=liquid!=GAME_LIQUID_NONE;
@@ -174,10 +215,15 @@ static void classifySectorMist() {
         if(mist.liquid&&mist.outdoor&&Game_Phobos())mist.liquid=false;
         // Only water mirrors the room: nukage, slime, blood and lava are too
         // murky for the toned-down reflection to read as more than a smudge.
-        mist.reflective=liquid==GAME_LIQUID_WATER;
+        // Nor does a current (Game_FlatScroll): the one mirror plane jumped from
+        // strip to strip of a river at its own heights; it takes a sheen instead
+        // (flowSheen, world/mirror.glsl).
+        int flowTurns,flowMoved;
+        mist.flowing=mist.liquid&&Game_FlatScroll(i,0,&flowTurns,&flowMoved);
+        mist.reflective=liquid==GAME_LIQUID_WATER&&!mist.flowing;
         // Every liquid but water is thick: heavy splashes, bubbles, and a
         // collar of goo around things standing in it.
-        mist.thick=mist.liquid&&!mist.reflective;
+        mist.thick=mist.liquid&&liquid!=GAME_LIQUID_WATER;   // a current doesn't make water sludge
         mist.toxic=Game_DamagingFloor(sector.special);
         // (Its color even when frozen on Phobos: its frosted rim takes it, shore.glsl.)
         if(liquid!=GAME_LIQUID_NONE&&W_LumpLength(lump)>=4096) {
@@ -199,8 +245,8 @@ static void classifySectorMist() {
         std::nth_element(heights.begin(),heights.begin()+heights.size()/2,heights.end());
         fogReferenceHeight=heights[heights.size()/2];
     }
-    size_t count=std::count_if(sectorMist.begin(),sectorMist.end(),[](const auto &m){return m.pit||m.liquid||m.toxic;});
-    fprintf(stderr,"3D mist: %zu candidate sectors; derived from floor heights, flats and specials.\n",count);
+    size_t count=std::count_if(sectorMist.begin(),sectorMist.end(),[](const auto &m){return m.liquid||m.toxic;});
+    fprintf(stderr,"3D mist: %zu candidate sectors; derived from flats and specials.\n",count);
 }
 static void buildSurfaceMaps(float minx,float miny,float maxx,float maxy) {
     minx-=64;miny-=64;maxx+=64;maxy+=64;
@@ -299,16 +345,25 @@ void buildMap() {
         b[2]=std::max(b[2],p.x);b[3]=std::max(b[3],p.y);
     }
     classifySectorMist();
+    findFakeFlats();
     buildSurfaceMaps(minx,miny,maxx,maxy);
     size_t triangles=0; for(auto &p:floors) if(p.size()>2) triangles+=p.size()-2;
     fprintf(stderr,"3D map: %d subsectors, %zu floor triangles, %d lines.\n",numsubsectors,triangles,numlines);
 }
-float sectorHeight(const sector_t *sector,bool ceiling) {
+// The height as the game has it, between the last tic's and this one's.
+static float movingHeight(const sector_t *sector,bool ceiling) {
     float now=units(ceiling?sector->ceilingheight:sector->floorheight);
     size_t index=sector-sectors;
     if(index>=oldHeights.size())return now;
     float old=oldHeights[index][ceiling];
     return old+(now-old)*renderFraction;
+}
+// As drawn: a fake flat (fake_flats.cpp) at the plane that shows over it.
+float sectorHeight(const sector_t *sector,bool ceiling) {
+    float own=movingHeight(sector,ceiling);
+    int shown=fakeFlatOf(int(sector-sectors),ceiling);
+    if(shown<0)return own;
+    return fakeFlatHeight(ceiling,own,movingHeight(&sectors[shown],ceiling),movingHeight(sector,false),movingHeight(sector,true));
 }
 const game_mood &levelMood() {
     static game_mood mood={1,1,0,0,-1,1,{1,1,1},0};static unsigned serial=~0u,info=~0u;static int authored=-1,phobos=-1,hour=-1,heat=-1,amount=-1;

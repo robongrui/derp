@@ -17,6 +17,7 @@
 #include <cstring>
 #include <mutex>
 #include <vector>
+#include "light_bytes.h"
 
 namespace doom3d {
 
@@ -62,7 +63,7 @@ struct BounceCarry {
         std::vector<uint16_t> &first=buffers[0];
         size_t halves=3*(wallStart+(size_t)atlasWidth*height);
         first.assign(halves+(halves&1),0);   // even: the card reads it two halves to a word
-        static const auto fromByte=[] {std::vector<uint16_t> t(256);for(int v=0;v<256;++v)t[v]=floatToHalf(v/255.0f*2);return t;}();
+        static const auto fromByte=[] {std::vector<uint16_t> t(256);for(int v=0;v<256;++v)t[v]=floatToHalf(lightFromByte((uint8_t)v));return t;}();
         for(int ceiling=0;ceiling<2;++ceiling) {
             const uint8_t *from=flatCells+4*(size_t)(bounceLayer+ceiling)*layer;
             uint16_t *to=&first[3*(size_t)ceiling*layer];

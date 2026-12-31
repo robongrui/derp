@@ -147,7 +147,7 @@ static int game_checks(void)
     const char *maps[] = { in("mapsforii.wad") };
     SortFiles(&state, maps, 1, 0, &result);
     launcher_check check;
-    LoadList_Check(&state, &check);
+    LoadList_Check(&state, &check, 0);
     CHECK(check.problem == CHECK_WRONG_MAPS && check.other_wad == doom);
     CHECK(strstr(check.text, "Heretic") && !strstr(check.text, "DOOM") && !strstr(check.text, "Freedoom"));
     Launcher_ClearAddons(heretic);
@@ -155,7 +155,7 @@ static int game_checks(void)
     SortFiles(&state, demo, 1, 0, &result);
     Launcher_AddAddon(Launcher_Current(&state), in("mapsforii.wad"), ADDON_WAD);
     Launcher_Current(&state)->addons[0].numbered_maps = 0; /* a Heretic add-on, as far as levels go */
-    LoadList_Check(&state, &check);
+    LoadList_Check(&state, &check, 0);
     CHECK(check.problem == CHECK_SHAREWARE && strstr(check.text, "Heretic") && !strstr(check.text, "DOOM") && !strstr(check.text, "Freedoom"));
     Launcher_Free(&state);
 
@@ -228,7 +228,7 @@ int main(void)
     CHECK(strstr(current->soundfont, "bank.sf2"));
     CHECK(result.refused == 2);
     launcher_check check;
-    LoadList_Check(&state, &check);
+    LoadList_Check(&state, &check, 0);
     /* Passed, but for the game program where it is not beside the test. */
     CHECK(check.problem == CHECK_OK || check.problem == CHECK_NO_PROGRAM);
 
@@ -264,7 +264,7 @@ int main(void)
     CHECK(!strcmp(Games_Get(current->game)->id, "doom") && !current->addon_count);
     const char *maps[] = { in("eviternity.wad") };
     SortFiles(&state, maps, 1, 0, &result);
-    LoadList_Check(&state, &check);
+    LoadList_Check(&state, &check, 0);
     CHECK(check.problem == CHECK_WRONG_MAPS && check.other_wad >= 0);
     CHECK(!strcmp(LoadList_Note(&state, current, 0), "MAP01 levels"));
     LoadList_MoveTo(&state, check.other_wad);
@@ -284,12 +284,12 @@ int main(void)
     /* Shareware takes no custom WADs; Hexen maps are flagged under DOOM II. */
     const char *small[] = { in("doom1.wad"), in("sigil.wad") };
     SortFiles(&state, small, 2, 0, &result);
-    LoadList_Check(&state, &check);
+    LoadList_Check(&state, &check, 0);
     CHECK(check.problem == CHECK_SHAREWARE);
     state.selected = Launcher_FindWad(&state, in("DOOM2.WAD"));
     const char *other[] = { in("hexmaps.wad") };
     SortFiles(&state, other, 1, 0, &result);
-    LoadList_Check(&state, &check);
+    LoadList_Check(&state, &check, 0);
     CHECK(check.problem == CHECK_OTHER_GAME);
     Launcher_RemoveAddon(Launcher_Current(&state), Launcher_Current(&state)->addon_count - 1);
 

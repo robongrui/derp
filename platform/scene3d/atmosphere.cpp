@@ -50,6 +50,13 @@ void buildShafts(const Uniforms &camera) {
         // Seen down the axis a ribbon turns edge-on, so it fades out.
         float facing=std::min(1.0f,across/distance*2.5f),far=std::clamp((1600-distance)/500,0.0f,1.0f);
         float alpha=s.strength*facing*far*skySunClear;
+        // Under the sea (Game_UnderSea) the waves overhead focus the light and let it go: each
+        // beam brightens and fades on its own, a tic at a time, slow.
+        if(Game_UnderSea()) {
+            float t=leveltime/35.0f;
+            float wave=std::sin(s.x*0.013f+t*0.9f)*std::sin(s.y*0.017f-t*0.7f)+0.5f*std::sin((s.x+s.y)*0.007f+t*1.3f);
+            alpha*=std::clamp(0.6f+0.6f*wave,0.15f,1.6f);
+        }
         if(alpha<0.02f)continue;
         for(float &c:side)c*=14/across;
         shown.push_back({&s,{side[0],side[1],side[2]},alpha});
@@ -102,17 +109,17 @@ void buildShafts(const Uniforms &camera) {
         quad(shaftVertices,vertex(-1,0),vertex(1,0),vertex(1,1),vertex(-1,1));
     }
 }
-// Mist over pits and liquids (with the fog option), and the fog bank's
-// sheets (fog.cpp, a weather of its own), sorted far to near together.
+// Mist over liquids (its own option, settings.liquidMist), and the fog bank's sheets
+// (fog.cpp, a weather of its own), sorted far to near together.
 void buildMist(const Uniforms &camera) {
     mistVertices.clear();
     if(camera.effects[2]!=0)return;
     std::vector<MistTriangle> triangles;
     fogSheets(camera,triangles);
-    for(int i=0;i<numsubsectors&&settings.fog;++i) {
+    for(int i=0;i<numsubsectors&&settings.liquidMist;++i) {
         const auto &poly=floors[i];if(poly.size()<3)continue;
         const sector_t &sector=*subsectors[i].sector;const auto &mist=sectorMist[&sector-sectors];
-        if(!(mist.pit||mist.liquid||mist.toxic)||sector.floorpic==skyflatnum)continue;
+        if(!(mist.liquid||mist.toxic)||sector.floorpic==skyflatnum)continue;
         // Only over what the eye can see. The sheets are drawn without the world's depth
         // (mist.frag softens them against it instead), so one behind a wall still shaded
         // every pixel it covered, three or four layers deep: by E1M1's exit, beside the
@@ -123,8 +130,8 @@ void buildMist(const Uniforms &camera) {
            camera.eye[1]<bounds[1]-2000||camera.eye[1]>bounds[3]+2000)continue;
         float bottom=floorZ(&sector),top=ceilZ(&sector);
         unsigned mode=sector.ceilingpic==skyflatnum?MODE_MIST_OUTSIDE:0u;
-        float extent=std::min(mist.pit?24.0f:16.0f,std::max(0.0f,top-bottom-2));
-        int layers=mist.pit?4:3;
+        float extent=std::min(16.0f,std::max(0.0f,top-bottom-2));
+        int layers=3;
         for(int layer=0;layer<layers&&extent>=4;++layer) {
             float z=bottom+extent*(layer+1)/(layers+1);
             float alpha=(mist.toxic?0.09f:mist.liquid?0.075f:0.06f)*(mist.outdoor?0.65f:1.0f);

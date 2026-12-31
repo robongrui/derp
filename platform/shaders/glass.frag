@@ -44,6 +44,10 @@ layout(location=0) out vec4 outColor;
 #include "indexed.glsl"
 #define BLOCKERS
 #include "lighting.glsl"
+#include "light_curve.glsl"
+// The pane's colour over eye adaptation's tone curve, as the walls behind it (common.glsl's EYE_LONG_ON);
+// before it, and without it, the glass had no curve.
+vec3 glassShown(vec3 color) {return EYE_LONG_ON&&c.effects.z==0.0?toneCurve(color,2.0,c.shadowSkip.z>0.0,EYE_LONGER):color;}
 #include "whiteout.glsl"
 #include "fog_bank.glsl"
 float hash(vec2 p,uint seed) {
@@ -98,7 +102,7 @@ vec3 skyAlong(vec3 ray) {
     vec2 size=vec2(textureSize(sky,0));
     float angle=atan(ray.y,ray.x);
     float rise=ray.z/max(length(ray.xy),1e-4);
-    vec2 uv=vec2(-angle/6.2831853*size.x*4.0,clamp(0.70-rise*0.68,0.001,0.999)*size.y);
+    vec2 uv=vec2(-angle/6.2831853*1024.0,clamp(c.skyRows.x-rise*c.skyRows.y,0.001,0.999)*size.y);   // as sky.frag's plain painting
     vec3 color=indexed(sky,palette,uv,false,true).rgb*c.mood.x*c.mood.yzw;
     return mix(color,color*0.12,step(rise,-0.02));
 }
@@ -159,6 +163,7 @@ void shard() {
     bool outdoors=(vLightMask.y&1u)!=0u;
     float light=vLight;
     if(c.effects.z==0.0)light*=clamp(1.0-vDistance/3200.0,0.35,1.0);
+    if(lightCurveOn()) light=lightCurve(light,c.fx.x);   // as the walls behind it (light_curve.glsl)
     vec3 lit=vec3(light),specular=vec3(0),ray=reflect(-view,normal);
     vec4 result=vec4(0);
     over(result,vec3(0.36,0.49,0.51)*light*(resting?0.85:1.0),0.24+0.3*grazing);
@@ -198,8 +203,8 @@ void shard() {
     color=mix(color,c.haze.rgb*c.fx.x*c.fx.x,whiteout(vWorld,outdoors));   // a blizzard's whiteout (whiteout.glsl), out in it under the sky
     result.a*=vSun.y*(1.0-farFogAt(distance));
     if(c.materials.z>0.0&&c.effects.z==0.0)
-        result.a*=exp(-heightFogTau(c.eye.z,vWorld.z,distance,c.fog.x,c.fog.y,c.fog.z));
-    outColor=vec4(saturate(color),result.a);
+        result.a*=exp(-heightFogTau(c.eye.z,vWorld.z,distance,c.fog.x,c.fog.y,c.fog.z))*fogWeatherThrough(distance);
+    outColor=vec4(saturate(glassShown(color)),result.a);
 }
 // A wall mirror (lightMask.x bit 1, wall_mirrors.cpp): silvered glass, all
 // reflection. Chosen as the mirror (bit 0) it shows the world drawn again
@@ -214,6 +219,7 @@ void silvered() {
     vec3 view=toEye/max(distance,1e-3);
     float light=vLight;
     if(c.effects.z==0.0) light*=clamp(1.0-vDistance/3200.0,0.35,1.0);
+    if(lightCurveOn()) light=lightCurve(light,c.fx.x);
     vec3 color=vec3(0.16,0.16,0.15)*light;
     if((vLightMask.x&1u)!=0u&&mirrorView.z>0.0) {
         vec2 uv=(gl_FragCoord.xy-mirrorView.xy)*mirrorView.zw;
@@ -238,9 +244,9 @@ void silvered() {
     color=mix(color*c.fx.x,c.farFog.rgb,farFogAt(distance))/max(c.fx.x,0.01);
     float alpha=1.0;
     if(c.materials.z>0.0&&c.effects.z==0.0)
-        alpha*=exp(-heightFogTau(c.eye.z,vWorld.z,distance,c.fog.x,c.fog.y,c.fog.z));
+        alpha*=exp(-heightFogTau(c.eye.z,vWorld.z,distance,c.fog.x,c.fog.y,c.fog.z))*fogWeatherThrough(distance);
     if(c.effects.z==0.0) alpha*=bankNear(vWorld).a;
-    outColor=vec4(saturate(color*c.fx.x),alpha);
+    outColor=vec4(saturate(glassShown(color*c.fx.x)),alpha);
 }
 void main() {
     if((vMode&MODE_GLASS_SHARD)!=0u) {shard();return;}
@@ -270,6 +276,7 @@ void main() {
     if(mark.x>0.5)discard;
     float light=vLight;
     if(c.effects.z==0.0) light*=clamp(1.0-vDistance/3200.0,0.35,1.0);
+    if(lightCurveOn()) light=lightCurve(light,c.fx.x);
     vec4 result=vec4(0);
     // The glass itself: faint green-grey, thicker to the eye at a glance.
     over(result,vec3(0.38,0.5,0.5)*light,0.15+0.25*grazing);
@@ -326,8 +333,8 @@ void main() {
         vec3 shade=dark?vec3(0.035,0.045,0.045)*light:vec3(0.8,0.9,0.94)*min(vec3(0.12)+lit*0.88,vec3(1.2));
         float alpha=dark?0.6:0.8;
         if(c.materials.z>0.0&&c.effects.z==0.0)
-            alpha*=exp(-heightFogTau(c.eye.z,vWorld.z,distance,c.fog.x,c.fog.y,c.fog.z));
-        outColor=vec4(saturate(shade*c.fx.x),alpha);return;
+            alpha*=exp(-heightFogTau(c.eye.z,vWorld.z,distance,c.fog.x,c.fog.y,c.fog.z))*fogWeatherThrough(distance);
+        outColor=vec4(saturate(glassShown(shade*c.fx.x)),alpha);return;
     }
     // The weather on panes out under the sky, each kind its own (glass/*.glsl);
     // under a clear sky in the cold (c.climate.y) they frost as under snow.
@@ -391,8 +398,8 @@ void main() {
     // (lightMask.y bit 0) fades as the storm it looks onto, from either side.
     color=mix(color,c.haze.rgb*c.fx.x*c.fx.x,whiteout(vWorld,(vLightMask.y&1u)!=0u));
     if(c.materials.z>0.0&&c.effects.z==0.0)
-        result.a*=exp(-heightFogTau(c.eye.z,vWorld.z,distance,c.fog.x,c.fog.y,c.fog.z));
+        result.a*=exp(-heightFogTau(c.eye.z,vWorld.z,distance,c.fog.x,c.fog.y,c.fog.z))*fogWeatherThrough(distance);
     if(c.effects.z==0.0) result.a*=bankNear(vWorld).a;   // far panes sink into the fog bank
     result.a*=1.0-farFogAt(distance);
-    outColor=vec4(saturate(color),result.a);
+    outColor=vec4(saturate(glassShown(color)),result.a);
 }

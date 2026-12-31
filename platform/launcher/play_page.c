@@ -209,6 +209,8 @@ static void draw_addons(launcher_window *window, launcher_wad *wad, SDL_FRect ar
     Font_Draw(ui->renderer, area.x + 348, y + 12, "or drop files anywhere here", 2, UI_DIM);
 }
 
+static void check_and_play(launcher_window *window);
+
 static void draw_notice(launcher_window *window, SDL_FRect area)
 {
     ui_state *ui = &window->ui;
@@ -222,6 +224,16 @@ static void draw_notice(launcher_window *window, SDL_FRect area)
     if (window->check.problem == CHECK_MISSING)
     {
         if (UI_Button(ui, yes, "Play without them", UI_ACCENT)) { window->notice = 0; window->play = 1; }
+    }
+    else if (window->check.problem == CHECK_REPAINTED)
+    {
+        /* The next question, if any (missing files), comes after this one. */
+        if (UI_Button(ui, yes, "Play anyway", UI_ACCENT))
+        {
+            window->notice = 0;
+            window->accepted |= CHECK_ACCEPTED_REPAINTED;
+            check_and_play(window);
+        }
     }
     else if (window->check.problem == CHECK_WRONG_MAPS && window->check.other_wad >= 0)
     {
@@ -238,18 +250,26 @@ static void draw_notice(launcher_window *window, SDL_FRect area)
     if (UI_Button(ui, no, "Cancel", 0)) { window->notice = 0; window->focus_play = 1; }
 }
 
-void PlayPage_Play(launcher_window *window)
+/* The checks with the questions answered so far; then play, or ask the next one. */
+static void check_and_play(launcher_window *window)
 {
-    LoadList_Check(window->state, &window->check);
+    LoadList_Check(window->state, &window->check, window->accepted);
     switch (window->check.problem)
     {
     case CHECK_OK: window->play = 1; return;
-    case CHECK_MISSING: window->notice = 1; window->focus_notice = 1; return;
+    case CHECK_MISSING:
+    case CHECK_REPAINTED: window->notice = 1; window->focus_notice = 1; return;
     case CHECK_WRONG_MAPS:
         if (window->check.other_wad >= 0) { window->notice = 1; window->focus_notice = 1; return; }
         break;
     }
     Launcher_Status(window->state, 1, "%s", window->check.text);
+}
+
+void PlayPage_Play(launcher_window *window)
+{
+    window->accepted = 0;
+    check_and_play(window);
 }
 
 void PlayPage_Draw(launcher_window *window, SDL_FRect area)

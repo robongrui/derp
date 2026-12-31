@@ -46,6 +46,9 @@ game_liquid Game_LiquidFlat(const char *name)
 int Game_IceFlat(const char *name) { return !strcmp(name, "FLAT517"); }
 int Game_WornPlate(const char *name, int flat) { (void)name; (void)flat; return 0; }
 int Game_MatteTexture(const char *name, int flat) { (void)name; (void)flat; return 0; }
+/* The tile mosaics: E3's underwater MOSAIC1-5 and the 2025 IWAD's MOSA* pictures
+   (sea, fire, phoenix, trees, sky, stars). Glazed tiles, not painted stone. */
+int Game_GlazedTexture(const char *name, int flat) { return !flat && starts(name, "MOSA"); }
 int Game_HotFlat(const char *name) { return starts(name, "FLTLAVA") || starts(name, "FLATHUH"); }
 
 /* Damage_LavaWimpy, Damage_LavaHefty, Scroll_EastLavaDamage, Damage_Sludge. */
@@ -64,12 +67,14 @@ static const char *const soilFlats[] = { "FLOOR01", "FLOOR05", "FLOOR17", "FLOOR
 
 /* Riveted iron (METL, the switch plates, skull panels, the iron gates),
    timber (wooden doors and walls, half-timbered city walls, carved wood,
-   roots); everything else is stone. */
+   roots), falling water (WATRWAL, the waterfall: never damp at its foot);
+   everything else is stone. */
 game_surface Game_WallSurface(const char *name)
 {
     static const char *const metals[] = { "METL", "SW1", "SW2", "SKULLSB", "GATMETL", 0 };
     static const char *const woods[] = { "DOORWOOD", "WOODWL", "CTYSTUC", "CTYSTCI", "CELTIC",
         "ROOTWALL", 0 };
+    if (starts(name, "WATRWAL")) return GAME_SURFACE_LIQUID;
     if (any(name, woods)) return GAME_SURFACE_WOOD;
     if (any(name, metals)) return GAME_SURFACE_METAL;
     return GAME_SURFACE_STONE;

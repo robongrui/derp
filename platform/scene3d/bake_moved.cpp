@@ -56,7 +56,7 @@ void gatherMoved(const BakeMap &before,const BakeMap &now,const std::vector<std:
         any=true;
     }
     if(!any)return;
-    for(int c=0;c<3;++c)out[c]=(uint8_t)std::clamp(out[c]+std::lround(delta[c]*0.5f*255),0L,255L);
+    addLightBytes(out,delta);   // in light, not in bytes (light_bytes.h)
 }
 }
 // A lamp that went out or was switched changes one thing too: its own light.
@@ -97,8 +97,8 @@ void gatherChanged(const BakeMap &map,const ChangedLamps &lamps,int sector,float
         any=true;
     }
     if(!any)return;
-    float held[3]={out[0]/255.0f*2,out[1]/255.0f*2,out[2]/255.0f*2};
-    for(int c=0;c<3;++c)out[c]=(uint8_t)std::clamp(out[c]+std::lround(delta[c]*0.5f*255),0L,255L);
+    float held[3];lightFromBytes(out,held);
+    addLightBytes(out,delta);   // in light, not in bytes (light_bytes.h)
     if(!mark)return;
     // The mark: its group's light before, plus what that group's lamps gained, over the light now.
     int group=*mark>>4;
@@ -108,7 +108,7 @@ void gatherChanged(const BakeMap &map,const ChangedLamps &lamps,int sector,float
         for(int g=1;g<flickerGroups;++g)if(groups[g]>0&&groups[g]>groups[group])group=g;
         if(!group)return;
     }
-    float left[3]={out[0]/255.0f*2,out[1]/255.0f*2,out[2]/255.0f*2};
+    float left[3];lightFromBytes(out,left);
     double all=lumaOf(left);
     long share=all>0?std::lround(std::clamp((mine+groups[group])/all,0.0,1.0)*15):0;
     *mark=share>0?(uint8_t)(group*16+share):0;

@@ -28,8 +28,14 @@ struct BakeLine { float ax,ay,bx,by; int front,back; BakeMask mask={}; }; // -1:
 // One texel per unit, columns from left (relative to x), rows down from top;
 // pixels are palette index/coverage pairs. albedo: its drawing's average color, what it gives back of the
 // light on it to the bounce; sector: where it stands.
-struct BakeThing { float x,y,top,left; int width,height; const unsigned char *pixels; float albedo[3]={0.5f,0.5f,0.5f}; int sector=-1; };
+// albedo: its drawing's mean colour as shown (the bounce's reflectance with Classic lighting);
+// linear: the same mean in linear light (whole-level lighting's reflectance, bounce_albedo.cpp).
+struct BakeThing { float x,y,top,left; int width,height; const unsigned char *pixels; float albedo[3]={0.5f,0.5f,0.5f}; int sector=-1; float linear[3]={0.22f,0.22f,0.22f}; };
 struct BakeMap { std::vector<BakeSector> sectors; std::vector<BakeLine> lines; std::vector<BakeThing> things={}; };
+// A decoration (its index in BakeMap::things) that rays traced on this thread pass through, so
+// what lights a decoration never counts the decoration itself in the way (decoration_light.cpp);
+// -1, the rest of the time, ignores none.
+inline thread_local int bakeIgnoreThing=-1;
 // What stopped a ray. Walls belong to the side facing sector, the one the ray
 // came from; part is 0 for middle (one-sided or masked), 1 upper, 2 lower.
 // A thing hit has no line: line is the decoration's index in BakeMap::things.
@@ -181,7 +187,7 @@ inline bool traceRay(const BakeMap &map,int sector,float x,float y,float z,const
         }
         float nearest=std::min({exit,best,length}),hitThing=INFINITY,at;int struck=-1;
         for(int index:s.things)
-            if(thingBlocks(map.things[index],x,y,z,direction,t,nearest,at)&&at<hitThing) {hitThing=at;struck=index;}
+            if(index!=bakeIgnoreThing&&thingBlocks(map.things[index],x,y,z,direction,t,nearest,at)&&at<hitThing) {hitThing=at;struck=index;}
         if(hitThing<INFINITY)return stop(BakeHit::thing,hitThing,struck,0);
         if(length<=exit&&length<=best)return true;
         if(exit<=best) {
@@ -358,6 +364,30 @@ inline bool bakeRayOpen(const BakeMap &map,int sector,float x,float y,float z,co
 }
 constexpr float bakeWholeCore=0.375f,bakeWholeGain=1.4f;
 inline float bakeTailShare=0.15f;   // set by the bake from settings.lampTail
+// Whole-level lighting's lamps (PLAN-light-range.md step 3). The window that brings a lamp to
+// nothing at its reach: full strength over the first three quarters, a smooth ease over the last.
+// It was (1-d/reach)^2, a quarter left at half the reach: lamp light was cut long before it
+// arrived. And the faint cut: a lamp's share under this is not traced or summed (the trace is what
+// it saves). 1/512 was under what linear 8 bits held; on the square-root curve (light_bytes.h)
+// 1/512 is some fifteen steps. Classic keeps 1/512 and its own falloff. Both set by the bake
+// (bake_lights.cpp) from F4 "Lamps reach far" (settings.lampReachFar): off, the old window and
+// 1/512, as the game was; on, the eased window and a lower cut.
+inline float bakeWholeCut=1/512.0f;
+inline bool bakeLampsFar=false;
+#ifdef DOOM_DEVTOOLS
+inline thread_local bool bakeUncut=false;   // DERP_PROBE's float sum: every lamp, however faint
+#endif
+inline float bakeFaintCut(bool whole) {
+#ifdef DOOM_DEVTOOLS
+    if(bakeUncut)return 0;
+#endif
+    return whole?bakeWholeCut:1/512.0f;
+}
+inline float bakeWholeWindow(float distance,float reach) {
+    if(!bakeLampsFar) {float far=1-distance/reach;return far*far;}
+    float t=std::clamp((distance-0.75f*reach)/(0.25f*reach),0.0f,1.0f);
+    return 1-t*t*(3-2*t);
+}
 inline float bakeReach(const BakeLight &light) {return light.tail<0?-light.tail:light.tail>1?light.radius*light.tail:light.radius;}
 inline float addBakedLight(const BakeMap &map,const BakeLight &light,int sector,float x,float y,float z,const float normal[3],float out[3],float *direction=nullptr,int *blocker=nullptr) {
     float d[3]={light.x-x,light.y-y,light.z-z};
@@ -366,8 +396,8 @@ inline float addBakedLight(const BakeMap &map,const BakeLight &light,int sector,
     if(distance>=reach)return 0;
     float falloff=std::max(0.0f,1-distance/light.radius),amount=light.strength*falloff*falloff*(3-2*falloff);
     if(light.tail<0) {
-        float q=distance/(light.radius*bakeWholeCore),far=1-distance/reach;
-        amount=light.strength*bakeWholeGain/(1+q*q)*far*far;
+        float q=distance/(light.radius*bakeWholeCore);
+        amount=light.strength*bakeWholeGain/(1+q*q)*bakeWholeWindow(distance,reach);
     } else if(light.tail>1) {
         float near=light.radius/std::max(distance,light.radius*0.5f),far=1-distance/reach;
         amount=std::max(amount,light.strength*bakeTailShare*near*near*far*far);
@@ -382,7 +412,7 @@ inline float addBakedLight(const BakeMap &map,const BakeLight &light,int sector,
     if(distance>0.001f) {
         for(float &c:d)c/=distance;
         if(normal)facing=1+doom_near_directionality(light.directionality,distance)*(std::max(0.0f,normal[0]*d[0]+normal[1]*d[1]+normal[2]*d[2])-1);
-        if(amount*facing<1/512.0f)return 0;
+        if(amount*facing<bakeFaintCut(light.tail<0))return 0;
         // Stop just short of the light so its own surface never blocks it.
         if(light.tileCount>1&&light.extent<=0) {
             int open=0;
@@ -477,7 +507,7 @@ inline float addBakedArea(const BakeMap &map,const BakeArea &area,int sector,flo
                 for(float &c:d)c/=distance;
                 if(normal)facing=1+area.directionality*(std::max(0.0f,normal[0]*d[0]+normal[1]*d[1]+normal[2]*d[2])-1);
             } else d[0]=d[1]=0,d[2]=area.ceiling?-1.0f:1.0f;
-            if(amount*facing<1/512.0f)return 0;
+            if(amount*facing<bakeFaintCut(true))return 0;   // samples: whole-level lighting only
             float tz=area.z+(area.ceiling?-1:1)*std::max(area.clearance,areaLift);
             int open=0;
             for(const auto &p:area.samples) {
@@ -497,7 +527,7 @@ inline float addBakedArea(const BakeMap &map,const BakeArea &area,int sector,flo
         if(distance>0.001f) {
             for(float &c:d)c/=distance;
             if(normal)facing=1+area.directionality*(std::max(0.0f,normal[0]*d[0]+normal[1]*d[1]+normal[2]*d[2])-1);
-            if(amount*facing<1/512.0f)continue;
+            if(amount*facing<bakeFaintCut(false))continue;
             float tz=area.z+(area.ceiling?-1:1)*std::max(area.clearance,areaLift);
             float v[3]={tx-x,ty-y,tz-z},length=std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]);
             for(float &c:v)c/=std::max(length,0.001f);

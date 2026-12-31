@@ -16,7 +16,7 @@ float rayStrength() {
 // How much the way along d is blocked from the reference eye: the painted
 // crest of the near or far towers in its direction, else the deck.
 float blockedAlong(vec3 d,ivec2 size) {
-    int x=wrapColumn(int(floor(-atan(d.y,d.x)/6.2831853*float(size.x)*4.0)),size.x);
+    int x=wrapColumn(int(floor(-atan(d.y,d.x)/6.2831853*1024.0)),size.x);
     float rise=d.z/max(length(d.xy),1e-4),crest=paintedRise(x,0,size);
     if(c.skyExtent.z>0.0)crest=max(crest,paintedRise(x,1,size));
     if(rise<crest)return 1.0;

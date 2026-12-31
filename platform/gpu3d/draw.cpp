@@ -406,8 +406,10 @@ void drawWorld(SDL_GPUCommandBuffer *command,SDL_GPURenderPass *pass,SDL_GPUGrap
     // A dev view of the sky alone (DERP_SKYONLY): no world, the whole screen sky.
     if(skyOnlyView()) {
         SDL_GPUTextureSamplerBinding skyImage[7];skyImages(skyImage);
-        if(sky==skyCachedPipeline)skyImage[6]=skyCacheImage();
-        SDL_BindGPUGraphicsPipeline(pass,sky);SDL_BindGPUFragmentSamplers(pass,0,skyImage,sky==skyCachedPipeline?7:6);
+        Uint32 samplers=6;
+        if(sky==skyCachedPipeline) {skyImage[6]=skyCacheImage();samplers=7;}
+        if(sky==reflectSkyCachedPipeline) {skyImage[6]=mirrorSkyImage();samplers=7;}   // the liquid mirror's own cube
+        SDL_BindGPUGraphicsPipeline(pass,sky);SDL_BindGPUFragmentSamplers(pass,0,skyImage,samplers);
         SDL_DrawGPUPrimitives(pass,3,1,0,0);
         return;
     }
@@ -419,6 +421,7 @@ void drawWorld(SDL_GPUCommandBuffer *command,SDL_GPURenderPass *pass,SDL_GPUGrap
     SDL_GPUTextureSamplerBinding skyImage[7];skyImages(skyImage);
     Uint32 skySamplers=6;
     if(sky==skyCachedPipeline) {skyImage[6]=skyCacheImage();skySamplers=7;}
+    if(sky==reflectSkyCachedPipeline) {skyImage[6]=mirrorSkyImage();skySamplers=7;}
     if(!skyVertices.empty()) {
         SDL_BindGPUGraphicsPipeline(pass,skyTwin(skySurface));SDL_BindGPUFragmentSamplers(pass,0,skyImage,skySamplers);
         drawVertices(pass,skyVertices);
@@ -456,7 +459,8 @@ void drawWorld(SDL_GPUCommandBuffer *command,SDL_GPURenderPass *pass,SDL_GPUGrap
 void drawOverlays(SDL_GPUCommandBuffer *command,SDL_GPURenderPass *pass,const FrameView &view,
                   const std::vector<SpriteDraw> &weapons,const std::vector<Vertex> &cross,bool depth) {
     SDL_Rect full={0,0,width,height};
-    setView(pass,view.uiX,view.uiY,view.uiWidth,view.uiHeight,&full);
+    // The weapon layer: the frame's rows, across the view where it is wider (weapon.cpp).
+    setView(pass,view.weaponX,view.uiY,view.weaponW,view.uiHeight,&full);
     if(worldPending&&!weapons.empty()) {
         SDL_BindGPUGraphicsPipeline(pass,depth?weaponPipeline:overlayWeaponPipeline);bindWorld(pass,nullptr);
         // No crossfade, then what the weapon sees around it.

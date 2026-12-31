@@ -17,7 +17,7 @@ bool spireSky() {return spireTexel().r>0.5/255.0;}
 vec2 spireRun(int y,ivec2 size) {return texelFetch(layers,ivec2(y,size.y+2),0).rg*255.0-128.0;}
 // Its foot's direction from the reference eye, and the way across it in
 // which the painting's columns run.
-vec2 spireWay(ivec2 size) {float a=-(spireTexel().b*255.0+0.5)/(4.0*float(size.x))*6.2831853;return vec2(cos(a),sin(a));}
+vec2 spireWay(ivec2 size) {float a=-(spireTexel().b*255.0+0.5)/1024.0*6.2831853;return vec2(cos(a),sin(a));}
 // At height z: its painted row, its middle's offset across (world units)
 // and its radius.
 void spireAt(float z,ivec2 size,out float row,out float middle,out float radius) {

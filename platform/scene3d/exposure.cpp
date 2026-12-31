@@ -21,7 +21,8 @@ static Bounce bounce={},targetBounce={};
 // flash: it holds for as long as the light does, and it moves smoothly, by
 // the clock and not by the tic, quickly toward the brighter and slowly toward
 // the darker, as eyes do. The light is read off the picture itself, as a
-// camera meters (gpu3d/frame.cpp's thumbnail of the 3D view): by the light
+// camera meters (gpu3d/frame.cpp's thumbnail of the 3D view, the world in
+// it and not the sky): by the light
 // in the level alone a lamp-lit room measured nearly as bright as a yard,
 // when Doom's dark textures make it look a quarter of that. The player's own
 // shots it holds still through (shotHold); the status bar is not in the view.
@@ -38,9 +39,68 @@ static float adaptedLight=-1,adaptedBright=-1,exposure=1;static uint64_t adaptTi
 // bright. E1M1's lamp-lit start room reads 0.084 and opens to about 1.5; E1M6's court at noon,
 // drawn at twice the level's light, closes to about 0.55.
 constexpr float exposureLight=0.15f,exposureFollows=0.7f;
-constexpr float exposureLeast=0.4f,exposureMost=1.7f;   // the dark stays dark: no more than this is made up for
+// The dark stays dark: no more than F4 Eye opens up to (settings.eyeOpens, tenths: 1.7 by default) is made up for.
+constexpr float exposureLeast=0.4f;
+static float exposureMost() {return settings.eyeOpens>=80?8.0f:settings.eyeOpens>=40?4.0f:1.7f;}
 constexpr float exposureBright=0.8f;   // and the bright end of the picture is held to this (updateExposure)
 float eyeExposure() {return exposure;}
+// F4 "Dark rooms stay readable" (settings.lightCurve; PLAN-light-range.md step 6): whole-level
+// lighting's light is shown as real light is, the paint times the exposed light to the power 1/g
+// (light_curve.glsl). g 1.6, the user's pick of 1.6 / 1.8 / 2.2 (2.2 lit the outdoors too evenly).
+// 0: off, as before. To the shaders in c.skySpace.w (scene.cpp). DERP_LIGHTCURVE=g (dev tools)
+// overrides the switch, 0 forcing it off.
+float lightCurveGamma() {
+    float g=settings.lightCurve?1.6f:0.0f;
+#ifdef DOOM_DEVTOOLS
+    static const char *forced=getenv("DERP_LIGHTCURVE");
+    if(forced&&*forced)g=std::clamp((float)atof(forced),0.0f,4.0f);
+#endif
+    return settings.lightModel==1&&g>=1?g:0.0f;
+}
+// Eye adaptation's newer tone (PLAN-light-range.md step 6): the longer shoulder when the eye has opened
+// (common.glsl's toneCurve, EYE_LONGER) and the meter reading the light under "Dark rooms stay
+// readable" (updateExposure). DERP_OLDEYE=1 (dev tools): the shoulder and the metering of before.
+static bool oldEye() {
+#ifdef DOOM_DEVTOOLS
+    static const bool old=[] {const char *v=getenv("DERP_OLDEYE");return v&&*v&&*v!='0';}();
+    return old;
+#else
+    return false;
+#endif
+}
+bool eyeLongShoulder() {return settings.eyeAdaptation&&settings.lightModel==1&&!oldEye();}
+// toneCurve's value for one channel at the shoulder's lengthening (common.glsl, without its paling), and
+// the light that shows as y: by halving, as the longer shoulder has no closed inverse once blended.
+static float shownToneCurve(float x,float longer) {
+    float curved=std::min(x,0.7f)+0.3f*(1-std::exp(-std::max(x-0.7f,0.0f)/0.3f));
+    if(longer<=0)return curved;
+    const float knee=0.6f,span=(6.0f-knee)/(1-knee);
+    float u=std::max(x-knee,0.0f)/(1-knee);
+    return curved+(std::min(x,knee)+(1-knee)*std::min(u*(1+u/(span*span))/(1+u),1.0f)-curved)*longer;
+}
+static float lightOfShown(float y,float longer) {
+    float low=0,high=64;
+    for(int i=0;i<40;++i) {float mid=(low+high)*0.5f;(shownToneCurve(mid,longer)<y?low:high)=mid;}
+    return (low+high)*0.5f;
+}
+// Under "Dark rooms stay readable" the picture shows the paint times the light to the power 1/g
+// (light_curve.glsl), and the meter, reading that, closed the eye in lit rooms (Doom E1M2's start
+// 1.28 -> 1.08): it read the lift as more light. So the reading is taken back to what it would have
+// been without the curve, as if the paint were a typical 0.2 over the whole view (a geometric mean
+// commutes with the power): 0.2 * (reading / 0.2)^g.
+constexpr float meterPaint=0.2f;
+static float meterWithoutCurve(float reading) {
+    float g=lightCurveGamma();
+    return g>0?meterPaint*std::pow(std::max(reading,1e-5f)/meterPaint,g):reading;
+}
+#ifdef DOOM_DEVTOOLS
+// DERP_EXPOSURE: the meter printed once a second (updateExposure).
+static bool exposureSay() {
+    static int said=-1;
+    if(!getenv("DERP_EXPOSURE")||leveltime/35==said)return false;
+    said=leveltime/35;return true;
+}
+#endif
 float daylightScale() {return settings.eyeAdaptation&&settings.lightModel==1&&settings.skyLight&&settings.bounce?2.0f:1.0f;}
 void updateExposure(Uniforms &camera) {
     if(!settings.eyeAdaptation||camera.effects[2]!=0||!players[displayplayer].mo) {adaptedLight=-1;exposure=1;return;}
@@ -49,10 +109,24 @@ void updateExposure(Uniforms &camera) {
     // The picture was drawn at the exposure of its frame; what it shows of the scene is that taken out again.
     float frame=gpuFrameLight();
     if(frame<0) {camera.fx[0]=exposure;return;}
-    float light=std::max(frame/std::max(exposure,0.1f),0.005f);
-    // The bright end of the scene, as the picture's is with its exposure and the tone curve taken out again.
+    // The meter weighs the world alone, not the sky (gpu3d/frame.cpp): metered with the sky, looking
+    // up closed the eye and darkened the yard, and looking down opened it. Looking up into open sky
+    // the world is under a tenth of the view, too little to read, and the eye holds as it stands
+    // until the world comes back into view (its clock kept running, so it takes up again smoothly).
+    if(gpuFrameWorld()<0.1f) {
+        adaptTime=now;camera.fx[0]=exposure;
+#ifdef DOOM_DEVTOOLS
+        if(exposureSay())fprintf(stderr,"exposure: held (world %.2f of the view) settled %.3f exposure %.2f\n",gpuFrameWorld(),adaptedLight,exposure);
+#endif
+        return;
+    }
+    const bool newer=eyeLongShoulder();
+    float light=std::max((newer?meterWithoutCurve(frame):frame)/std::max(exposure,0.1f),0.005f);
+    // The bright end of the scene, as the picture's is with its exposure and the tone curve taken out again
+    // (the shoulder as this frame drew it: lengthened by how far the eye stood open, as EYE_LONGER).
     float shown=std::clamp(gpuFrameBright(),0.0f,0.995f);
-    if(daylightScale()>1&&shown>0.7f)shown=0.7f-0.3f*std::log(1-(shown-0.7f)/0.3f);
+    if(newer)shown=meterWithoutCurve(lightOfShown(shown,std::clamp((exposure-1)/0.5f,0.0f,1.0f)));
+    else if(daylightScale()>1&&shown>0.7f)shown=0.7f-0.3f*std::log(1-(shown-0.7f)/0.3f);
     float bright=std::max(shown/std::max(exposure,0.1f),0.02f);
     // The player's own shot is too brief for the eye: it holds still while the flash lights the
     // view and a little after, the meter reading a frame or two behind. Following it, the eye
@@ -65,15 +139,13 @@ void updateExposure(Uniforms &camera) {
         adaptedBright+=(bright-adaptedBright)*(1-std::exp(-dt/(bright>adaptedBright?0.35f:1.5f)));
     }
     adaptTime=now;
-    exposure=std::clamp(std::pow(exposureLight/adaptedLight,exposureFollows),exposureLeast,exposureMost);
+    exposure=std::clamp(std::pow(exposureLight/adaptedLight,exposureFollows),exposureLeast,exposureMost());
     // Opened up for a dim room, the picture burned out wherever the room was lit: its bright
     // end is held under white. Never below what the middle alone would close down to in daylight.
     exposure=std::max(std::min(exposure,exposureBright/adaptedBright),exposureLeast);
     camera.fx[0]=exposure;
 #ifdef DOOM_DEVTOOLS
-    // DERP_EXPOSURE: prints the meter once a second.
-    static int said=-1;
-    if(getenv("DERP_EXPOSURE")&&leveltime/35!=said) {said=leveltime/35;fprintf(stderr,"exposure: frame %.3f scene %.3f settled %.3f exposure %.2f\n",frame,light,adaptedLight,exposure);}
+    if(exposureSay())fprintf(stderr,"exposure: frame %.3f scene %.3f settled %.3f exposure %.2f world %.2f\n",frame,light,adaptedLight,exposure,gpuFrameWorld());
 #endif
 }
 // Eyes settled to sunlit ground see no stars; settled to a dim room or a

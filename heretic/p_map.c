@@ -6,6 +6,8 @@
 #include "p_local.h"
 #include "soundst.h"
 
+extern boolean demorecording;
+
 /*
 ===============================================================================
 
@@ -304,14 +306,31 @@ boolean PIT_CheckThing(mobj_t *thing)
 		{ // don't let imps/wizards fly over other imps/wizards
 			return false;
 		}
-		if(tmthing->z > thing->z+thing->height 
+		// DERP: touching is not overlapping. Raven's strict tests held a flyer
+		// resting on the player's head (feet exactly at the head) as in the way
+		// sideways, locking both in place. Demos keep Raven's rules.
+		boolean touch = !demoplayback && !demorecording;
+		if((tmthing->z > thing->z+thing->height
+			|| (touch && tmthing->z == thing->z+thing->height))
 			&& !(thing->flags&MF_SPECIAL))
 		{	
 			return(true);
 		}
-		else if(tmthing->z+tmthing->height < thing->z 
+		else if((tmthing->z+tmthing->height < thing->z
+			|| (touch && tmthing->z+tmthing->height == thing->z))
 			&& !(thing->flags&MF_SPECIAL))
 		{ // under thing
+			return(true);
+		}
+		// DERP: two things already inside each other (a flyer sunk onto the
+		// head, a step up under one) may always move apart.
+		if(touch && !(thing->flags&MF_SPECIAL)
+			&& !(tmthing->flags&(MF_MISSILE|MF_SKULLFLY))
+			&& abs(thing->x-tmthing->x) < blockdist
+			&& abs(thing->y-tmthing->y) < blockdist
+			&& P_AproxDistance(thing->x-tmx, thing->y-tmy)
+			> P_AproxDistance(thing->x-tmthing->x, thing->y-tmthing->y))
+		{
 			return(true);
 		}
 	}

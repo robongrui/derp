@@ -46,6 +46,10 @@ void R_PrecacheLevel (void);
 void R_TextureDimensions(int texture, int *width, int *height);
 void R_TextureName(int texture, char name[9]);
 void R_CopyIndexedTexture(int texture, byte *index_and_alpha);
+// The patches a texture is made of, by lump, and which one painted each texel.
+int R_TexturePatchCount(int texture);
+int R_TexturePatchLump(int texture, int n);
+void R_TextureSources(int texture, short *sources);
 
 
 // Retrieval.

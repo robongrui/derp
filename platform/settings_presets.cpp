@@ -22,6 +22,7 @@ const PresetLine lines[]={
     {"texel_lighting",    {0,0,1,1,1}},
     {"bloom",             {0,0,1,1,1}},
     {"fog",               {0,1,1,1,1}},
+    {"liquid_mist",       {0,1,1,1,1}},
     {"sky_layers",        {0,1,1,1,1}},
     {"reflections",       {0,1,1,1,1}},
     {"retro_reflections", {1,1,1,1,0}},

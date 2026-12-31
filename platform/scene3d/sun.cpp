@@ -73,11 +73,13 @@ SkySun readSky() {
         skyLayersImage();   // which sets them
         double rows=0;
         for(int d=-4;d<=4;++d)for(int y=0;y<sky.height;++y) {const byte *rgb;rows+=weight((best+d+sky.width)%sky.width,y,rgb)*(y+0.5);}
-        float painted=std::atan((skyRowHorizon-(float)(rows/total/sky.height))/skyRowScale);
+        float horizonRow=skyRowHorizon,rowScale=skyRowScale;
+        if(!settings.skyLayers)skyPlainRows(sky.height,horizonRow,rowScale);   // the plain painting's own rows
+        float painted=std::atan((horizonRow-(float)(rows/total/sky.height))/rowScale);
         out.elevation=(35+25*std::clamp(painted/(45*doomPi/180),0.0f,1.0f))*doomPi/180;
         out.discElevation=std::max(painted,3*doomPi/180);
     }
-    out.yaw=-(best+0.5f)*2*doomPi/(4.0f*sky.width);
+    out.yaw=-(best+0.5f)*2*doomPi/1024.0f;   // sky.frag's 1024 texels a turn, whatever the width
     float bright=(float)std::pow(total/(9.0*sky.height),0.25),glow=std::clamp((bright-0.2f)/0.4f,0.0f,1.0f);
     out.glow=glow*glow*(3-2*glow)*daylight; // no sun in a night sky
     return out;
@@ -90,6 +92,41 @@ void placeSun() {
     // The map's own sun (DERPINFO sun = angle, height): where it stands, in
     // map angles (0 east, 90 north), the disc drawn there too.
     const derp_map &info=mapInfo();
+    // A sky with a planet (sky_planet.cpp, Planets Real): its sun lights the level from where it lights
+    // the planet, and space has no hour to move it; going behind the planet, it dims and reddens and
+    // at totality is gone. Nobody places it by hand (DERPINFO's sun and Aim the sun are passed over):
+    // the planet's light says where it is. The sky draws its disc (sky/space.glsl), not the old one.
+    {
+        float yaw,elevation,strength;std::array<float,3> tint;
+        if(skyPlanetSun(yaw,elevation,strength,tint)) {
+            sunPaintedYaw=yaw;
+            sunYaw=yaw;sunElevation=sunDiscElevation=elevation;
+            sunShade=sun.shade*strength;sunGain=sun.gain*strength;sunTint=tint;
+            sunGlow=0;sunSpread=0;
+            sunDirection[0]=std::cos(sunYaw)*std::cos(sunElevation);
+            sunDirection[1]=std::sin(sunYaw)*std::cos(sunElevation);
+            sunDirection[2]=std::sin(sunElevation);
+            float flat=std::hypot(sunDirection[0],sunDirection[1]);
+            sunAzimuth[0]=sunDirection[0]/flat;sunAzimuth[1]=sunDirection[1]/flat;
+            return;
+        }
+    }
+    // Under the sea (Game_UnderSea, Heretic's E3 under its glass dome): no disc, no hour, no map's
+    // own sun. The light comes down through the water, bent within 48.6 degrees of straight down
+    // by the surface; it leans 20 degrees toward the side the painting is lit from, so beams slant
+    // and shadows have a way to fall. Soft: the surface spreads it.
+    if(Game_UnderSea()) {
+        sunPaintedYaw=sunYaw=sun.yaw;
+        sunElevation=sunDiscElevation=70*doomPi/180;
+        sunShade=sun.shade;sunGain=sun.gain;sunTint=sun.tint;
+        sunGlow=0;sunSpread=0.5f;
+        sunDirection[0]=std::cos(sunYaw)*std::cos(sunElevation);
+        sunDirection[1]=std::sin(sunYaw)*std::cos(sunElevation);
+        sunDirection[2]=std::sin(sunElevation);
+        float flat=std::hypot(sunDirection[0],sunDirection[1]);
+        sunAzimuth[0]=sunDirection[0]/flat;sunAzimuth[1]=sunDirection[1]/flat;
+        return;
+    }
     if(info.sun==1) {
         sun.yaw=info.sunAngle*(float)doomPi/180;
         sun.elevation=sun.discElevation=info.sunHeight*(float)doomPi/180;

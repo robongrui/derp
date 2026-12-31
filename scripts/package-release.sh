@@ -63,6 +63,8 @@ cp "$freedoom_dir/freedoom1.wad" "$stage/default.wad"
 if [ -f "$(dirname -- "$program")/derp-cries.wad" ]; then
     cp "$(dirname -- "$program")/derp-cries.wad" "$stage/"
 fi
+# The weapons' shapes, copied beside the game by the build (F4 "Weapon art", on by default).
+cp -R "$(dirname -- "$program")/weapon-pack" "$stage/"
 # Episode 0.5's map, generated at build time beside the game.
 if [ -f "$(dirname -- "$program")/library.wad" ]; then
     cp "$(dirname -- "$program")/library.wad" "$stage/"

@@ -50,6 +50,8 @@ int Game_MatteTexture(const char *name, int flat)
     if (flat) return !strcmp(name, "FLAT19") || !strcmp(name, "FLAT18");
     return !strcmp(name, "GRAY5") || prefixed(name, masonry);
 }
+/* DOOM's gloss comes from its palette ramps; no mosaics to glaze. */
+int Game_GlazedTexture(const char *name, int flat) { (void)name; (void)flat; return 0; }
 int Game_HotFlat(const char *name) { return !strncmp(name, "LAVA", 4); }
 
 int Game_DamagingFloor(int special)
@@ -93,8 +95,14 @@ game_surface Game_WallSurface(const char *name)
        SW1STON1 is stone, SW1WOOD and SW1PANEL wood, SW1COMP metal. */
     static const char *const stone_switches[] = {"STON", "GSTON", "ROCK", "CMT", "MARB", "BRIK", "GARG",
         "LION", "SATYR", "VINE", "ZIM", "DIRT", NULL};
+    /* Falling liquid: Doom 2's animated water, slime and blood falls (WFALL1-4, SFALL1-4,
+       BFALL1-4), whose slots mapsets paint their own waterfalls into (Back to Saturn X), and
+       BTSX's own lava and slime falls (LFALL*, S2FALL*). With none named, no Doom wall was ever
+       falling water: no foam, spray, rings or flow where a fall lands (2026-11-26). */
+    static const char *const falls[] = {"WFALL", "SFALL", "BFALL", "LFALL", "S2FALL", NULL};
     game_surface surface;
     if (named(name, singles, &surface)) return surface;
+    if (prefixed(name, falls)) return GAME_SURFACE_LIQUID;
     if (starts(name, "SW1") || starts(name, "SW2"))
     {
         if (prefixed(name + 3, stone_switches)) return GAME_SURFACE_STONE;
@@ -142,10 +150,12 @@ game_surface Game_FlatSurface(const char *name)
     return GAME_SURFACE_STONE;
 }
 
-/* Lamps, the console flats, liquids, hot rock and teleporter pads. */
+/* Lamps, the console flats, liquids, hot rock and teleporter pads (BTSX's
+   glowing pads hum as pads, not as consoles). */
 int Game_AmbientFlat(const char *name, int ceiling)
 {
     int glow = doom_emissive_kind(name, 1);
+    if (!ceiling && (starts(name, "GATE") || starts(name, "SHNPRT") || starts(name, "TELEPRT"))) return AMBIENT_TELEPORTER;
     if (glow == DOOM_EMISSIVE_LAMP) return AMBIENT_LAMP;
     if (glow == DOOM_EMISSIVE_PANEL) return AMBIENT_COMPUTER;
     if (ceiling) return -1;
@@ -154,7 +164,6 @@ int Game_AmbientFlat(const char *name, int ceiling)
     if (starts(name, "NUKAGE") || starts(name, "SLIME")) return AMBIENT_NUKAGE;
     if (starts(name, "BLOOD")) return AMBIENT_BLOOD;
     if (starts(name, "FWATER")) return AMBIENT_WATER;
-    if (starts(name, "GATE")) return AMBIENT_TELEPORTER;
     return -1;
 }
 

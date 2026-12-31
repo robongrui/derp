@@ -32,6 +32,10 @@ float bakeKept(vec3 baked,float headroom) {
 // nearest cell. Each cell's light and bounce show only what its flicker
 // group leaves on now (bakeFlicker) before they blend, so a switched-off
 // lamp leaves no blocks of light where neighboring cells disagree.
+// The light maps' rgb as stored (light_bytes.glsl): linear only with the dev tools'
+// DERP_LINEARLIGHT, which marks c.bake.x with a quarter (1.25, 2.25: scene.cpp).
+bool linearBake() {return fract(c.bake.x)>0.1;}
+vec3 storedLight(vec3 n) {return lightFromStored(n,linearBake());}
 vec2 unpackAmbient(float packed) {
     float v=round(packed*255.0);
     return vec2(floor(v/16.0),mod(v,16.0))/15.0;
@@ -113,14 +117,14 @@ vec4 bakedSurface(vec3 at,vec3 normal,uint sector,out vec3 bounce,out vec2 ambie
             vec4 lit=directed?cellsLit(directionAlpha):vec4(1),bounced=cellsBounced(basisAlpha,lit);
             if(sameFlat(owner.x,sector,ceiling)&&sameFlat(owner.y,sector,ceiling)&&sameFlat(owner.z,sector,ceiling)&&sameFlat(owner.w,sector,ceiling)&&
                alike(lit)&&alike(bounced)) {
-                vec3 lightHere=textureLod(flatLight,(at2+vec2(0,row))/size,0.0).rgb*lit.x;
+                vec3 lightHere=storedLight(textureLod(flatLight,(at2+vec2(0,row))/size,0.0).rgb)*lit.x;
                 vec2 bounceAt=(at2+vec2(0,row+2*layer.y))/size;
-                bounce=textureLod(flatLight,bounceAt,0.0).rgb*2.0*bounced.x;
+                bounce=storedLight(textureLod(flatLight,bounceAt,0.0).rgb)*bounced.x;
                 ambient=blendAmbient(cellsOf(textureGather(flatLight,(corner+vec2(0,row+2*layer.y))/size,3)),w);
                 basis=textureLod(flatDirection,(at2+vec2(0,basisRow))/size,0.0).rgb;
                 if(directed) direction=vec4(textureLod(flatDirection,(at2+vec2(0,directionRow))/size,0.0).rgb,heaviestAlpha(directionAlpha,w+1e-4,0.0));
                 float sunHere=normal.z>0.5?textureLod(contact,at2/vec2(textureSize(contact,0)),0.0).b:-1.0;
-                return vec4(lightHere*2.0,sunHere);
+                return vec4(lightHere,sunHere);
             }
         }
         for(int n=0;n<4;++n) {
@@ -136,17 +140,17 @@ vec4 bakedSurface(vec3 at,vec3 normal,uint sector,out vec3 bounce,out vec2 ambie
                 toward+=d.rgb*w;lit=bakeFlicker(d.a);
                 if(w>heaviest) {heaviest=w;group=d.a;}
             }
-            light+=texelFetch(flatLight,cell+ivec2(0,row),0).rgb*w*lit;
+            light+=storedLight(texelFetch(flatLight,cell+ivec2(0,row),0).rgb)*w*lit;
             vec4 b=texelFetch(flatLight,min(cell+ivec2(0,row+2*layer.y),lightSize-1),0);
             vec4 s=texelFetch(flatDirection,cell+ivec2(0,basisRow),0);
-            bounced+=b.rgb*w*bounceFlicker(s.a,lit);open+=unpackAmbient(b.a)*w;
+            bounced+=storedLight(b.rgb)*w*bounceFlicker(s.a,lit);open+=unpackAmbient(b.a)*w;
             sun+=texelFetch(contact,cell,0).b*w;total+=w;
             split+=s.rgb*w;
         }
         if(total>0.0) {
-            bounce=bounced/total*2.0;ambient=open/total;basis=split/total;
+            bounce=bounced/total;ambient=open/total;basis=split/total;
             if(directed) direction=vec4(toward/total,group);
-            return vec4(light/total*2.0,normal.z>0.5?sun/total:-1.0);
+            return vec4(light/total,normal.z>0.5?sun/total:-1.0);
         }
     }
     if(abs(normal.z)>0.5) {
@@ -158,9 +162,9 @@ vec4 bakedSurface(vec3 at,vec3 normal,uint sector,out vec3 bounce,out vec2 ambie
         if(directed) direction=texelFetch(flatDirection,clamp(cell,ivec2(0),layer-1)+ivec2(0,normal.z<-0.5?layer.y:0),0);
         float lit=bakeFlicker(direction.a);
         vec4 s=texelFetch(flatDirection,clamp(cell,ivec2(0),layer-1)+ivec2(0,(normal.z<-0.5?3:2)*layer.y),0);
-        bounce=b.rgb*2.0*bounceFlicker(s.a,lit);ambient=unpackAmbient(b.a);
+        bounce=storedLight(b.rgb)*bounceFlicker(s.a,lit);ambient=unpackAmbient(b.a);
         basis=s.rgb;
-        return vec4(texelFetch(flatLight,min(lightCell,lightSize-1),0).rgb*2.0*lit,sun);
+        return vec4(storedLight(texelFetch(flatLight,min(lightCell,lightSize-1),0).rgb)*lit,sun);
     }
     if(vSun.x<0.0) return vec4(0,0,0,-1);
     ivec2 size=textureSize(wallBake,0),lightSize=max(size/ivec2(2,1),ivec2(1));
@@ -176,12 +180,12 @@ vec4 bakedSurface(vec3 at,vec3 normal,uint sector,out vec3 bounce,out vec2 ambie
             vec4 directionAlpha=directed?cellsOf(textureGather(wallDirection,corner/fullSize,3)):vec4(0);
             vec4 lit=directed?cellsLit(directionAlpha):vec4(1),bounced=cellsBounced(basisAlpha,lit);
             if(alike(lit)&&alike(bounced)) {
-                vec4 bakedHere=textureLod(wallBake,at2/fullSize,0.0)*vec4(vec3(lit.x),1.0);
-                bounce=textureLod(wallBake,(at2+second)/fullSize,0.0).rgb*2.0*bounced.x;
+                vec4 bakedHere=textureLod(wallBake,at2/fullSize,0.0);bakedHere.rgb=storedLight(bakedHere.rgb)*lit.x;
+                bounce=storedLight(textureLod(wallBake,(at2+second)/fullSize,0.0).rgb)*bounced.x;
                 ambient=blendAmbient(cellsOf(textureGather(wallBake,(corner+second)/fullSize,3)),w);
                 basis=textureLod(wallDirection,(at2+second)/fullSize,0.0).rgb;
                 if(directed) direction=vec4(textureLod(wallDirection,at2/fullSize,0.0).rgb,heaviestAlpha(directionAlpha,w,-1.0));
-                return vec4(bakedHere.rgb*2.0,bakedHere.a);
+                return bakedHere;
             }
         }
         vec4 baked=vec4(0);vec3 bounced=vec3(0),toward=vec3(0),split=vec3(0);vec2 open=vec2(0);float heaviest=-1.0,group=0.0;
@@ -194,23 +198,23 @@ vec4 bakedSurface(vec3 at,vec3 normal,uint sector,out vec3 bounce,out vec2 ambie
                 if(w>heaviest) {heaviest=w;group=d.a;}
             }
             vec4 cellBake=texelFetch(wallBake,cell,0);
-            baked+=vec4(cellBake.rgb*lit,cellBake.a)*w;
+            baked+=vec4(storedLight(cellBake.rgb)*lit,cellBake.a)*w;
             vec4 b=texelFetch(wallBake,min(cell+ivec2(lightSize.x,0),size-1),0);
             vec4 s=texelFetch(wallDirection,min(cell+ivec2(lightSize.x,0),size-1),0);
-            bounced+=b.rgb*w*bounceFlicker(s.a,lit);open+=unpackAmbient(b.a)*w;
+            bounced+=storedLight(b.rgb)*w*bounceFlicker(s.a,lit);open+=unpackAmbient(b.a)*w;
             split+=s.rgb*w;
         }
-        bounce=bounced*2.0;ambient=open;basis=split;
+        bounce=bounced;ambient=open;basis=split;
         if(directed) direction=vec4(toward,group);
-        return vec4(baked.rgb*2.0,baked.a);
+        return baked;
     }
     ivec2 cell=clamp(ivec2(floor(vSun)),ivec2(0),lightSize-1);
     vec4 b=texelFetch(wallBake,min(cell+ivec2(lightSize.x,0),size-1),0);
     if(directed) direction=texelFetch(wallDirection,cell,0);
     float lit=bakeFlicker(direction.a);
     vec4 s=texelFetch(wallDirection,min(cell+ivec2(lightSize.x,0),size-1),0);
-    bounce=b.rgb*2.0*bounceFlicker(s.a,lit);ambient=unpackAmbient(b.a);
+    bounce=storedLight(b.rgb)*bounceFlicker(s.a,lit);ambient=unpackAmbient(b.a);
     basis=s.rgb;
     vec4 baked=texelFetch(wallBake,cell,0);
-    return vec4(baked.rgb*2.0*lit,baked.a);
+    return vec4(storedLight(baked.rgb)*lit,baked.a);
 }

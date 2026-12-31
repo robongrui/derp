@@ -12,6 +12,14 @@
 #include <cmath>
 #include <vector>
 
+/* Per material (game_profile.h's game_weapon_material; scene3d/weapon_materials.cpp): how
+   much of the painted light comes out (1 as every weapon's guess, 0 none: a skin keeps
+   most of its painted anatomy, a glow all of its paint, polished steel loses its painted
+   sheen entirely), and its gloss (-1: the guess from the painted sheen). Auto, outline,
+   skin, leather, iron, steel, gold, glow, bone, gem, ice, wood, cloth, stone. */
+static const float doom_weapon_material_delight[14] = {1, 0, 0.3f, 0.6f, 1, 1.33f, 0.8f, 0, 0.5f, 0, 0.5f, 0.5f, 0.5f, 0.6f};
+static const float doom_weapon_material_gloss[14] = {-1, 0, 0.12f, 0.06f, -1, 0.85f, 0.7f, 0, 0.25f, 0.9f, 0.7f, 0.1f, 0, 0.05f};
+
 struct doom_weapon_maps {
     std::vector<unsigned char> pixels;  /* Palette index and coverage pairs, de-lit. */
     std::vector<unsigned char> normals; /* x and y (texture down) as unsigned bytes. */
@@ -82,8 +90,10 @@ inline void doom_weapon_normals(int w, int h, const unsigned char *pixels, const
    bright specks are texture, not light (the sky's mountains, sky_layers.cpp).
    rim: round the normals off toward the silhouette; off where the outline
    is no edge of a body (a stepped crest whose steps would each turn a
-   column away from the light). */
-inline doom_weapon_maps doom_weapon_delight(int w, int h, const unsigned char *pixels, const unsigned char *palette, bool sheen = true, bool rim = true)
+   column away from the light). materials: the frame's material per texel
+   (weapon_materials.cpp), or null for the guess everywhere. */
+inline doom_weapon_maps doom_weapon_delight(int w, int h, const unsigned char *pixels, const unsigned char *palette, bool sheen = true, bool rim = true,
+                                            const unsigned char *materials = nullptr)
 {
     const size_t n = (size_t)w * h;
     doom_weapon_maps maps;
@@ -91,6 +101,7 @@ inline doom_weapon_maps doom_weapon_delight(int w, int h, const unsigned char *p
     maps.normals.assign(n * 2, 128);
     maps.gloss.assign(n, 0);
     auto opaque = [&](int x, int y) { return x >= 0 && y >= 0 && x < w && y < h && pixels[((size_t)y * w + x) * 2 + 1]; };
+    auto delight = [&](size_t i) { return materials && materials[i] < 14 ? doom_weapon_material_delight[materials[i]] : 1.0f; };
     auto rgb = [&](int index, int c) { return palette[index * 3 + c] / 255.0f; };
     auto luma = [&](int index) { return 0.299f * rgb(index, 0) + 0.587f * rgb(index, 1) + 0.114f * rgb(index, 2); };
     /* Chromaticity: which ramp a color sits on, independent of its brightness. */
@@ -125,7 +136,8 @@ inline doom_weapon_maps doom_weapon_delight(int w, int h, const unsigned char *p
             for (; bin < 255; ++bin) if ((seen += histogram[bin]) > target) break;
             size_t i = (size_t)y * w + x;
             float base = (bin + 0.5f) / 255.0f, excess = Y[i] - base;
-            if (excess > 0) { flat[i] = base + excess * 0.25f; removed[i] = excess * 0.75f; }
+            float out = std::min(1.0f, 0.75f * delight(i));
+            if (excess > 0) { flat[i] = base + excess * (1 - out); removed[i] = excess * out; }
         }
     }
 
@@ -155,7 +167,7 @@ inline doom_weapon_maps doom_weapon_delight(int w, int h, const unsigned char *p
         }
         if (localWeight <= 0 || rampWeight <= 0) continue;
         float ratio = std::pow((ramp / rampWeight) / std::max(local / localWeight, 1e-3f), 0.6f);
-        target[i] = flat[i] * std::clamp(ratio, 0.7f, 1.4f);
+        target[i] = flat[i] * std::pow(std::clamp(ratio, 0.7f, 1.4f), std::min(1.0f, delight(i)));
         glossRamp[i] = sheen / rampWeight;
     }
 
@@ -204,6 +216,11 @@ inline doom_weapon_maps doom_weapon_delight(int w, int h, const unsigned char *p
         float grey = hi > 0.05f ? 1 - std::clamp((hi - lo) / hi * 2.5f, 0.0f, 1.0f) : 0.0f;
         float painted = std::clamp(glossRamp[i] * 10.0f + removed[i] * 2.0f, 0.0f, 1.0f) * (0.35f + 0.65f * grey);
         float gloss = std::max(painted, grey * 0.5f);
+        if (materials && materials[i] < 14) {
+            float set = doom_weapon_material_gloss[materials[i]];
+            // Iron keeps most of its guess (forged, not polished); the others take their own.
+            gloss = materials[i] == 4 ? gloss * 0.75f : set >= 0 ? set : gloss;
+        }
         maps.gloss[i] = (unsigned char)std::lround(gloss * 255);
     }
     return maps;

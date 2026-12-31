@@ -8,7 +8,8 @@
    (ground_heat.cpp); cold under a clear sky frosts the windows. The wind's
    speed and heading go to wind.cpp. Where the map's own weather, hour or wind
    clashes with a choice the player made, the map's gives way to the nearest
-   that fits. Never on Phobos: there is no air. Render-only. */
+   that fits. Never on Phobos: there is no air; nor under the sea (Game_UnderSea).
+   Render-only. */
 #include "internal.h"
 
 namespace doom3d {
@@ -37,10 +38,10 @@ const Hour hours[]={
     hour(68,68,{1,0.98f,0.94f},          0.625f, 0.525f,  1.1f,   1,    {1.04f,1.03f,1},true),         // noon
     hour(45,32,{1,0.9f,0.76f},           0.685f, 0.395f,  1,      1,    {1.05f,0.98f,0.9f},true),      // afternoon
     hour(20,3, {1,0.6f,0.4f},            0.32f,  0.16f,   0.48f,  0.9f, {1.1f,0.76f,0.62f},true),      // dusk
-    hour(40,40,{1,1,1},                  0.25f,  0,       0.25f,  0,    {0.72f,0.8f,1},false),         // night
+    hour(40,40,{1,1,1},                  0.12f,  0,       0.12f,  0,    {0.72f,0.8f,1},false),         // night: 0.25 lit open yards glowy (2026-11-27)
 };
 int hourNow=TIME_OWN;
-bool explicitTemperature() {return climateNow().temperature!=climateOwn&&!Game_Phobos();}
+bool explicitTemperature() {return climateNow().temperature!=climateOwn&&!Game_Phobos()&&!Game_UnderSea();}
 }
 
 // Weather's Random: this map's roll, the same every time for the same map in
@@ -60,14 +61,14 @@ Climate roll() {
 }
 }
 bool climateRolled(Climate &climate) {
-    if(gamestate!=GS_LEVEL||Game_Phobos())return false;
+    if(gamestate!=GS_LEVEL||Game_Phobos()||Game_UnderSea())return false;
     climate=roll();
     return true;
 }
 // Time of day's Random: the same seed as Weather's, salted so the hour doesn't
 // follow the weather Random would have rolled.
 bool climateHourRolled(int temperature,int &hour) {
-    if(gamestate!=GS_LEVEL||Game_Phobos())return false;
+    if(gamestate!=GS_LEVEL||Game_Phobos()||Game_UnderSea())return false;
     const derp_map &own=mapInfo();
     if(temperature==climateOwn&&own.temperatureSet)temperature=own.temperature;
     unsigned long long key=((unsigned long long)Game_ClimateSeed()<<32)^((unsigned long long)gameepisode<<16)^((unsigned long long)gamemap<<1)
@@ -80,7 +81,7 @@ bool climateHourRolled(int temperature,int &hour) {
 Climate climateNow() {
     if(settings.weather==weatherRandom)return roll();
     Climate c{settings.weather,settings.fallAmount,settings.timeOfDay,settings.temperature,settings.wind,settings.windFrom};
-    if(gamestate==GS_LEVEL&&!Game_Phobos()) {
+    if(gamestate==GS_LEVEL&&!Game_Phobos()&&!Game_UnderSea()) {
         const derp_map &own=mapInfo();
         if(c.timeOfDay==TIME_OWN&&own.time>TIME_OWN&&own.time<=TIME_NIGHT)c.timeOfDay=own.time;
         if(c.temperature==climateOwn&&own.temperatureSet)c.temperature=own.temperature;
@@ -96,18 +97,33 @@ int climateHour() {levelMood();return hourNow;}
 // the afternoon when the player made it hotter than a night gets.
 void climateMood(game_mood &mood) {
     hourNow=TIME_OWN;
-    if(Game_Phobos())return;
+    if(Game_Phobos()||Game_UnderSea())return;   // no hour under the sea either (Game_UnderSea): the light comes down through the water
     // How hard it falls: a quarter of a downpour up to all of it.
     if(climateNow().fallAmount>0&&climateNow().fallAmount<=4)mood.rainAmount=climateNow().fallAmount/4.0f;
     int hour=climateNow().timeOfDay;
     if(hour==TIME_OWN&&explicitTemperature()&&!mood.sun&&mood.outdoor<0.8f&&climateNow().temperature>hottestAt(TIME_NIGHT))
         hour=climateNow().temperature>hottestAt(TIME_DUSK)?TIME_AFTERNOON:TIME_DUSK;
+    // Space has no hour (a sky with a planet, sky_planet.cpp): its light is its sun's, wherever it stands.
+    // E2's ridge before its crosses (skySunless) has no sun at all: night, whatever hour is picked.
+    if(skyHasPlanet())hour=skySunless()?TIME_NIGHT:TIME_OWN;
+    // Under the planet's eclipse the outdoors darken (sky_planet.cpp): by about two fifths with the sun at
+    // its edge, to under a third at totality, when the lit rooms shine out into the dark as at night. Eye
+    // adaptation lifts part of it back, so it has to go further than it shows (a 40% cut came out 15%).
+    if(skyHasPlanet()) {
+        float e=skyPlanetEclipse();
+        mood.outdoor*=1-0.72f*e;
+        if(e>0.7f)mood.shineOut=1;
+    }
     hourNow=hour;
     static int told=-1;
     if(settings.timeOfDay==timeRandom&&hour!=told) {told=hour;fprintf(stderr,"3D climate: Random rolled hour %d.\n",hour);}
     if(hour!=TIME_OWN) {
         const Hour &h=hours[hour];
         mood.outdoor=h.outdoor;mood.sun=h.up;mood.shineOut=!h.up;
+#ifdef DOOM_DEVTOOLS
+        // DERP_NIGHT=<level>: the night's outdoor level instead of the table's, to try one.
+        if(hour==TIME_NIGHT)if(const char *night=getenv("DERP_NIGHT"))mood.outdoor=std::clamp((float)atof(night),0.01f,1.0f);
+#endif
         for(int c=0;c<3;++c)mood.skyTint[c]=h.sky[c];
     }
     float heat=climateHeat();
@@ -143,7 +159,7 @@ float climateCold() {return explicitTemperature()&&falling()==WEATHER_NONE?std::
 // (rain past 40 C, fog in the heat, a sandstorm in still air) clears.
 // Nukage rain is a rule of the game, kept as the map has it.
 Weather climateWeather(Weather own) {
-    if(own==WEATHER_NUKAGE||own==WEATHER_NONE||Game_Phobos())return own;
+    if(own==WEATHER_NUKAGE||own==WEATHER_NONE||Game_Phobos()||Game_UnderSea())return own;
     if(explicitTemperature()) {
         int low,high,t=climateNow().temperature;kindTemperatures(own,low,high);
         if(t<low||t>high) {

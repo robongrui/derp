@@ -14,7 +14,10 @@ const float cloudDeck=0.75;
 // fraction v shows at rise (skyHorizon()-v)/skyScale(). Mirrors have the plain
 // sky, as painted.
 float skyHorizon() {return c.skyLayers.w>0.0&&c.skyWind.w>0.0?c.skyWind.w:0.70;}
-float skyScale() {float h=skyHorizon();return h==0.70?0.68:h*(0.68/0.70);}
+float skyScale() {
+    if(c.skySpace.x>2.5)return c.skyRows.y;   // BTSX E2's towers: the tall painting at vanilla's proportions (skyPlainRows)
+    float h=skyHorizon();return h==0.70?0.68:h*(0.68/0.70);
+}
 // A sky of clouds alone (sky_layers.cpp's bakeCloudSky): its painted clouds
 // are taken out and the engine's take their place, rebuilt as the weather
 // the painting shows (cloudRecipe), in its own colours (its dark, light and

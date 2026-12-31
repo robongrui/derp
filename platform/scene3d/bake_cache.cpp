@@ -100,7 +100,10 @@ uint64_t bakeHash(const void *data,size_t bytes,uint64_t seed) {
 }
 
 namespace {
-constexpr uint32_t formatVersion=3;   // 2: sections keep their inputs' parts; 3: files named by level and settings
+// 2: sections keep their inputs' parts; 3: files named by level and settings; 4: the light's rgb on
+// a square root (light_bytes.h), and DERP_LINEARLIGHT's linear bytes a format of their own.
+// 5: the curve's root over codes 0..223 and a log scale to 32 above, so no file of 4 is read into it.
+const uint32_t formatVersion=linearLightBytes()?1005:5;
 const char magic[8]={'D','E','R','P','B','A','K','E'};
 // This file's build: a rebuilt exe never reads what an older one wrote. Each
 // stage adds its own bake file's build time to its inputs (BAKE_BUILT).
@@ -205,7 +208,7 @@ void hashLights(Parts &parts) {
     });
     part(parts,"lamp grid",[](Hasher &h) {h.add(bakeGrid.size());for(const auto &cell:bakeGrid)h.all(cell);});
     part(parts,"light shape",[](Hasher &h) {
-        h.add(bakeTailShare);h.add(bakeDirected);
+        h.add(bakeTailShare);h.add(bakeDirected);h.add(bakeLampsFar);h.add(bakeWholeCut);   // F4 Lamps reach far (setLampWindow)
         h.add(wallDirectionCells.size());h.add(flatDirectionCells.size());h.add(wallLampLobes.size());h.add(flatLampLobes.size());
     });
 }
@@ -274,7 +277,7 @@ uint64_t mapKey() {
     h.add(numsides);
     for(int i=0;i<numsides;++i) {
         const side_t &s=sides[i];
-        int64_t v[]={(int64_t)s.textureoffset,(int64_t)s.rowoffset,(int64_t)s.toptexture,texture(s.toptexture),(int64_t)s.bottomtexture,texture(s.bottomtexture),
+        int64_t v[]={(int64_t)lampSideOffset(i),(int64_t)s.rowoffset,(int64_t)s.toptexture,texture(s.toptexture),(int64_t)s.bottomtexture,texture(s.bottomtexture),
                      (int64_t)s.midtexture,texture(s.midtexture),s.sector?(int64_t)(s.sector-sectors):-1};
         h.add(v);
     }
@@ -307,7 +310,7 @@ uint64_t mapKey() {
     for(int i=0;i<numsectors;++i)for(const mobj_t *t=sectors[i].thinglist;t;t=t->snext) {
         bool occluder=!t->player&&!(t->flags&(MF_COUNTKILL|MF_SPECIAL|MF_MISSILE|MF_NOBLOCKMAP|MF_SHOOTABLE|MF_CORPSE))&&(t->flags&(MF_SOLID|MF_SPAWNCEILING));
         if(!occluder&&!decorationLight(*t))continue;
-        int64_t v[]={(int64_t)i,(int64_t)t->type,(int64_t)t->x,(int64_t)t->y,(int64_t)t->z,(int64_t)t->angle,(int64_t)t->flags,(int64_t)t->sprite,(int64_t)t->frame};
+        int64_t v[]={(int64_t)i,(int64_t)t->type,(int64_t)t->x,(int64_t)t->y,(int64_t)t->z,(int64_t)t->angle,(int64_t)t->flags,(int64_t)t->sprite,(int64_t)bakeFrame(*t)};
         h.add(v);
     }
     hashBakeMap(h);hashLayout(h);
@@ -385,14 +388,14 @@ uint64_t settingsKey() {
     // softLight, eyeAdaptation, bounceTint, gridSpriteLight, movingRelight; bakes or their inputs read them.)
     BAKE_IGNORES(accelerated) BAKE_IGNORES(retro) BAKE_IGNORES(filter) BAKE_IGNORES(spriteFilter) BAKE_IGNORES(bloom)
     BAKE_IGNORES(variedHighlights) BAKE_IGNORES(metalShading) BAKE_IGNORES(unevenTiles) BAKE_IGNORES(unevenWalls)
-    BAKE_IGNORES(wornPlates) BAKE_IGNORES(windowStreaks) BAKE_IGNORES(weatherLamps) BAKE_IGNORES(texelLight) BAKE_IGNORES(fastBakeReads) BAKE_IGNORES(weaponLighting) BAKE_IGNORES(weaponArt)
+    BAKE_IGNORES(wornPlates) BAKE_IGNORES(windowStreaks) BAKE_IGNORES(weatherLamps) BAKE_IGNORES(texelLight) BAKE_IGNORES(fastBakeReads) BAKE_IGNORES(weaponLighting) BAKE_IGNORES(weaponArt) BAKE_IGNORES(weaponMaterials) BAKE_IGNORES(weaponGlowLight) BAKE_IGNORES(weaponUnderglow)
     BAKE_IGNORES(glossyScreens) BAKE_IGNORES(liveReadouts) BAKE_IGNORES(glowingEyes) BAKE_IGNORES(glassReflections)
     BAKE_IGNORES(reflections) BAKE_IGNORES(retroReflections) BAKE_IGNORES(caustics) BAKE_IGNORES(ceilingCaustics)
-    BAKE_IGNORES(causticsComputed) BAKE_IGNORES(causticsGrow) BAKE_IGNORES(causticsAngle) BAKE_IGNORES(causticsSway)
+    BAKE_IGNORES(causticsAngle)
     BAKE_IGNORES(causticsSprites) BAKE_IGNORES(causticsShots) BAKE_IGNORES(dampShores) BAKE_IGNORES(glowEdges)
-    BAKE_IGNORES(shoreRipples) BAKE_IGNORES(splashes) BAKE_IGNORES(sunDisc) BAKE_IGNORES(sunShafts) BAKE_IGNORES(sunScatter)
-    BAKE_IGNORES(dust) BAKE_IGNORES(embers) BAKE_IGNORES(heatHaze) BAKE_IGNORES(playerShadow) BAKE_IGNORES(softSprites) BAKE_IGNORES(explosions)
-    BAKE_IGNORES(shadowVolumes) BAKE_IGNORES(stippledShadows) BAKE_IGNORES(softShotShadows) BAKE_IGNORES(flashRooms)
+    BAKE_IGNORES(shoreRipples) BAKE_IGNORES(splashes) BAKE_IGNORES(waterfallFoam) BAKE_IGNORES(waterfallLips) BAKE_IGNORES(waterFlow) BAKE_IGNORES(sunDisc) BAKE_IGNORES(sunShafts) BAKE_IGNORES(sunScatter)
+    BAKE_IGNORES(dust) BAKE_IGNORES(embers) BAKE_IGNORES(heatHaze) BAKE_IGNORES(liquidMist) BAKE_IGNORES(playerShadow) BAKE_IGNORES(softSprites) BAKE_IGNORES(explosions)
+    BAKE_IGNORES(shadowVolumes) BAKE_IGNORES(stippledShadows) BAKE_IGNORES(softShotShadows) BAKE_IGNORES(flashRooms) BAKE_IGNORES(eyeOpens) BAKE_IGNORES(lightCurve)
     BAKE_IGNORES(doorLight) BAKE_IGNORES(shootableLights) BAKE_IGNORES(killShotsCarry) BAKE_IGNORES(muzzleFire) BAKE_IGNORES(skipHiddenGeometry)
     BAKE_IGNORES(unoccludedSurfaceLights) BAKE_IGNORES(fewerSurfaceLights) BAKE_IGNORES(preset) BAKE_IGNORES(detail)
     // Which side bakes goes in as it is, not as asked (gpuBakesOn): a stage baked on the
@@ -416,6 +419,8 @@ uint64_t settingsKey() {
     // Dev tools that take lamps out of the bake (bake_lights.cpp).
     bool tools[]={getenv("DERP_NOFLICKLAMPS")!=nullptr,getenv("DERP_NOLAMPS")!=nullptr};
     h.add(tools);
+    // The whole-level lamps' faint cut tried (DERP_LAMPCUT, bake_lights.cpp).
+    float cut=getenv("DERP_LAMPCUT")?(float)atof(getenv("DERP_LAMPCUT")):0;h.add(cut);
 #endif
     return h.h;
 }

@@ -9,7 +9,8 @@ enum doom_emissive_kind { DOOM_EMISSIVE_NONE, DOOM_EMISSIVE_LAMP,
     DOOM_EMISSIVE_DIFFUSE /* pale ceiling panels lit from behind: a dim, broad glow */,
     DOOM_EMISSIVE_STEP /* stair risers with warm lamps painted in under the lip */,
     DOOM_EMISSIVE_KEY /* key-door strips: a mask rule only (doom_key_door); their kind stays LAMP */,
-    DOOM_EMISSIVE_SWITCH /* switches: the small red or green light on the plate, whichever is lit */ };
+    DOOM_EMISSIVE_SWITCH /* switches: the small red or green light on the plate, whichever is lit */,
+    DOOM_EMISSIVE_SWITCH_ANY /* a PWAD's own switch art: a lit lamp of any colour (a mask rule only; the kind stays SWITCH) */ };
 /* Lists end with NULL; a trailing '*' marks a prefix, otherwise the name must match exactly. */
 static inline int doom_emissive_match(const char *name, const char *const *list)
 {
@@ -19,26 +20,52 @@ static inline int doom_emissive_match(const char *name, const char *const *list)
     }
     return 0;
 }
+/* The strips that mark a key door (keycards, and the skull keys' "2" set).
+   Their glow mask takes DOOM_EMISSIVE_KEY: by the lamp rule only the one
+   brightest shade of the blue and red strips passed, at 40%, and the doors
+   were hard to tell apart in a dim hall. Back to Saturn X names its own:
+   KEYB/KEYR/KEYY and a size (KEYB3264), and the skull markers SKULBLU,
+   SKULRED and SKULYEL. */
+static inline int doom_key_door(const char *name)
+{
+    if (!strncmp(name,"DOORBLU",7) || !strncmp(name,"DOORRED",7) || !strncmp(name,"DOORYEL",7)) return 1;
+    if (!strncmp(name,"KEY",3) && (name[3]=='B' || name[3]=='R' || name[3]=='Y') && name[4]>='0' && name[4]<='9') return 1;
+    return !strcmp(name,"SKULBLU") || !strcmp(name,"SKULRED") || !strcmp(name,"SKULYEL");
+}
 /* Names are uppercase, NUL-terminated WAD names (at most eight characters).
-   Covers Doom, Doom II, Final Doom, SIGIL, Legacy of Rust and Freedoom artwork. */
+   Covers Doom, Doom II, Final Doom, SIGIL, Legacy of Rust and Freedoom artwork,
+   and Back to Saturn X's own families (the BTSX lines below). */
 static inline int doom_emissive_kind(const char *name, int flat)
 {
     static const char *const lava[]={"LAVA*","BLAVA*",0};
     static const char *const fireWalls[]={"FIREBLU*","FIRELAV*","FIREMAG*","FIREWAL*","FIREGLO*",
-        "FLMWAL*","DBRAIN*",0};
+        "FLMWAL*","DBRAIN*",
+        /* BTSX: falls of lava, walls of fire. */
+        "LFALL*","FIREWL*",0};
     static const char *const magmaFlats[]={"RROCK0*","MFLR9_5","MFLR9_6","SLIME09","SLIME10",
         "SLIME11","SLIME12",0};
     static const char *const magmaWalls[]={"CRACKLE*","ROCKRED*","ROCKLAV*",0};
     static const char *const slimeWalls[]={"SFALL*","SLADRIP*","SLADFAL*",0};
     static const char *const lampFlats[]={"TLITE*","CEIL1_2*","CEIL1_3*","GRNLITE*","FLAT22*",
-        "MLITE*","KCF_LIT*","FLOOR8_*","FLAT2","FLAT17","FLAT23","FLOOR1_7","TCLTA",0};
+        "MLITE*","KCF_LIT*","FLOOR8_*","FLAT2","FLAT17","FLAT23","FLOOR1_7","TCLTA",
+        /* BTSX: the LITE walls' flats (LITF3BLU...), gothic grilles, the hub's orange
+           panel, force-field emitters. */
+        "LITF*","LITGTHF*","XAFLITOR","ZZFORCF*",0};
     static const char *const lampWalls[]={"TLITE*","LITE*","LIGHT*","AQLITE*","TEKLITE*",
         "METLITE*","SHAWLIT*","WOODLIT*","STONLIT*","BRICKLIT*","DOORBLU*","DOORRED*",
         "DOORYEL*","KCMRK*","TCMRK*","KSW_LOCK","KSW_OPEN","KSW_COM*","BSTONE3","SILVER2",
         "TCGRDB","TEKGREN5",
         /* Doom II's riveted panels with a yellow strip light (MAP03's tower). */
-        "METAL6","METAL7",0};
-    static const char *const panelFlats[]={"CONS1_*",0};
+        "METAL6","METAL7",
+        /* BTSX: gothic lamps, the hub's light strips and arrows, rune panels'
+           LED rows (RUNETKX* is their dead set), force fields, colour strips,
+           exit signs. */
+        "LITGOTH*","XAHUBL*","XARROW*","RUNETKB*","RUNETKG*","RUNETKR*","RUNETKW*","RUNETKY*",
+        "ZZFORC*","ZZFRSD*","ZZFRXX*","EXITTEK*",0};
+    /* BTSX's teleporter pads: the blue rings and the red sigils glow. */
+    static const char *const panelFlats[]={"CONS1_*","SHNPRT*","TELEPRT*",0};
+    /* BTSX's stained glass, lit from behind. */
+    static const char *const glassWalls[]={"GLASSA0*","GLASSB0*","GLASSC0*",0};
     /* Doom 1 E2's warehouse ceiling grid (E2M2's crate rooms): its pale tan
        panels read as diffusers; the software renderer shows those rooms
        bright, and nothing else there lights them. */
@@ -60,21 +87,14 @@ static inline int doom_emissive_kind(const char *name, int flat)
     if (doom_emissive_match(name,flat?magmaFlats:magmaWalls)) return DOOM_EMISSIVE_MAGMA;
     if (!strncmp(name,"NUK",3) || (!flat && doom_emissive_match(name,slimeWalls)))
         return DOOM_EMISSIVE_SLIME;
-    if (doom_emissive_match(name,flat?lampFlats:lampWalls)) return DOOM_EMISSIVE_LAMP;
+    if (doom_emissive_match(name,flat?lampFlats:lampWalls) || (!flat && doom_key_door(name))) return DOOM_EMISSIVE_LAMP;
+    if (!flat && doom_emissive_match(name,glassWalls)) return DOOM_EMISSIVE_GLASS;
     if (doom_emissive_match(name,flat?panelFlats:panelWalls)) return DOOM_EMISSIVE_PANEL;
     if (flat && doom_emissive_match(name,diffuseFlats)) return DOOM_EMISSIVE_DIFFUSE;
     /* Doom 1's lit riser: STEP1's one orange lamp per tile under a grey lip.
        (STEP5's warm panels and STEP6's bevels were tried and read wrong.) */
     if (!flat && !strcmp(name,"STEP1")) return DOOM_EMISSIVE_STEP;
     return DOOM_EMISSIVE_NONE;
-}
-/* The strips that mark a key door (keycards, and the skull keys' "2" set).
-   Their glow mask takes DOOM_EMISSIVE_KEY: by the lamp rule only the one
-   brightest shade of the blue and red strips passed, at 40%, and the doors
-   were hard to tell apart in a dim hall. */
-static inline int doom_key_door(const char *name)
-{
-    return !strncmp(name,"DOORBLU",7) || !strncmp(name,"DOORRED",7) || !strncmp(name,"DOORYEL",7);
 }
 /* Plain coloured paint that is a light only where the mapper lit it as one:
    FLOOR1_6 (two dark reds) is red surface paint across E3M7's ceilings, but
@@ -152,6 +172,16 @@ static inline unsigned char doom_emissive_pixel(int kind, const unsigned char *r
            on every switch of Doom and Doom II). */
         int red=r>=170 && r>g*4 && r>b*4, green=g>=110 && g*2>r*3 && g*2>b*3;
         if (!red && !green) return 0;
+        int value=(hi-100)*255/80;
+        return (unsigned char)(value>255?255:value);
+    } else if (kind==DOOM_EMISSIVE_SWITCH_ANY) {
+        /* A PWAD's switch lamps come in any colour (BTSX: blue, white, orange,
+           green, red): the stock rule's red and green, and clear blue, bright
+           amber and near white. Never used on stock switch art, where white
+           marble and blue panelling would pass (images.cpp: switchArt). */
+        int red=r>=170 && r>g*4 && r>b*4, green=g>=110 && g*2>r*3 && g*2>b*3;
+        int blue=b>=170 && b*2>r*3 && b*4>g*3, amber=r>=220 && g>=96 && b*3<g, white=lo>=216;
+        if (!red && !green && !blue && !amber && !white) return 0;
         int value=(hi-100)*255/80;
         return (unsigned char)(value>255?255:value);
     } else if (kind==DOOM_EMISSIVE_PANEL) {

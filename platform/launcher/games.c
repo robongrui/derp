@@ -9,8 +9,7 @@
 #include "../wad_probe.h"
 
 /* Game_HasEffect per program (platform/games/<game>/profile.c): DOOM's
-   says yes to all, Heretic's to none of GAME_EFFECT_WINDOW_GLASS through
-   GAME_EFFECT_RANDOM_PITCH. */
+   says yes to all, Heretic's to none of them. */
 static const launcher_program programs[] = {
 #if defined(_WIN32)
     { "DOOM", "Play DERP.exe", ~0u },

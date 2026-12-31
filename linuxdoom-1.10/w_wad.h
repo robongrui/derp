@@ -77,6 +77,7 @@ int	W_CheckFlatLump (char* name, int first, int end);
 int	W_GetNumForName (char* name);
 
 int	W_LumpLength (int lump);
+int	W_LumpIsStockArt (int lump);
 void    W_ReadLump (int lump, void *dest);
 
 void*	W_CacheLumpNum (int lump, int tag);

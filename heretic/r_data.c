@@ -574,10 +574,42 @@ void R_TextureName(int texture, char name[9])
 	name[8] = 0;
 }
 
+int R_TexturePatchCount(int texture)
+{
+	if (texture < 0 || texture >= numtextures) I_Error("Invalid GPU texture");
+	return textures[texture]->patchcount;
+}
+
+int R_TexturePatchLump(int texture, int n)
+{
+	if (texture < 0 || texture >= numtextures || n < 0 || n >= textures[texture]->patchcount)
+		I_Error("Invalid GPU texture patch");
+	return textures[texture]->patches[n].patch;
+}
+
+static void R_CopyTexture(int texture, byte *pixels, short *sources);
+
 void R_CopyIndexedTexture(int texture, byte *pixels)
+{
+	R_CopyTexture(texture, pixels, NULL);
+}
+
+// Which of the texture's patches painted each texel last (-1: none).
+void R_TextureSources(int texture, short *sources)
+{
+	texture_t *tex = textures[texture];
+	byte *pixels = malloc((size_t)tex->width * tex->height * 2);
+	if (!pixels) I_Error("Out of memory for texture sources");
+	R_CopyTexture(texture, pixels, sources);
+	free(pixels);
+}
+
+static void R_CopyTexture(int texture, byte *pixels, short *sources)
 {
 	texture_t *tex = textures[texture];
 	memset(pixels, 0, (size_t)tex->width * tex->height * 2);
+	if (sources)
+		for (size_t i = 0; i < (size_t)tex->width * tex->height; ++i) sources[i] = -1;
 	for (int n = 0; n < tex->patchcount; ++n)
 	{
 		texpatch_t *part = &tex->patches[n];
@@ -607,6 +639,7 @@ void R_CopyIndexedTexture(int texture, byte *pixels)
 					size_t pixel = ((size_t)desty * tex->width + destx) * 2;
 					pixels[pixel] = post[3 + y];
 					pixels[pixel + 1] = 255;
+					if (sources) sources[pixel / 2] = (short)n;
 				}
 				offset += post[1] + 4;
 			}

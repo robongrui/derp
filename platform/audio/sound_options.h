@@ -61,6 +61,9 @@ void I_AmbienceWind(float amount);
    outside, scene3d/rooms.cpp roomWind; 0 under the sky or with none known):
    the wind is heard on indoors, fading from the openings it comes in by. */
 void I_AmbienceDraft(float amount);
+/* A drop of condensation landing at (x, y, z) in the open (scene3d/rain.cpp's buildCondensation):
+   the walls' drip, at level, with the ambience. */
+void I_CondensationDrip(float x, float y, float z, float level);
 /* How many of the mixer's 32 effect channels play now (the FPS readout). */
 int I_SoundVoices(void);
 

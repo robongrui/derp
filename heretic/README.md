@@ -3,7 +3,8 @@
 DERP plays Heretic too. Raven's game
 runs on the same 3D renderer, lighting, sound and music as the DOOM program,
 and all of it is still worked out from the WAD you play: no replacement
-textures, models or recorded sounds.
+textures and no recorded sounds. The weapon pack beside the game holds no
+artwork either, only the shapes the weapons are lit by.
 
 It is new: it plays, but it has had far less play than DOOM, and not every
 level has been played through.
@@ -68,7 +69,10 @@ renderer it burns as a flickering flame you carry.
   chandeliers, and leaded stained glass whose shards glint and whose colours
   fall onto the floor in front of it.
 - Water that reflects, sludge and lava that bubble and steam, with caustics on
-  the walls around them.
+  the walls around them. Water flows along the game's currents and over steps,
+  and foams where it falls.
+- The third episode on the sea floor, with the sea over its glass dome.
+- Weapons lit by their own shape and materials.
 - Heretic's sounds and music through DERP's mixer, room echo, muffling and the
   made-up ambience where Heretic has none of its own: lava rumbling, water
   lapping, teleport pads, crackling torches. Heretic's own wind and waterfall

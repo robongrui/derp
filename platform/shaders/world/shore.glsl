@@ -59,6 +59,48 @@ vec3 shoreRipple(vec3 color,vec3 world,vec4 ripple,vec4 shape,vec3 liquid,float 
     // It is the line the eye takes the ripples by; without it they read as faint.
     return r<1.5+ripple.x?color*pow(1.0+lift,vec3(1.5)):color*(1.0+lift);
 }
+// Shore ripples on moving water (world/flow.glsl's floors): the shore's way from the distance
+// map's slope, against the water's own current. Calm water and a sheltered bank (the current
+// leaving it) keep the ripples above, fading as the current runs harder against the bank;
+// running along a bank, short bright crests hug it and drift downstream with the tics; pressing
+// into a wall or a pillar's upstream face, a bow wave stands off it. liquids.cpp draws the same.
+#ifdef FLOW_FLOORS   // (shaders without the flow's floors leave it out)
+vec3 flowShoreRipple(vec3 color,vec3 world,vec4 ripple,vec4 shape,vec3 liquid,float away) {
+    vec2 at=floor(world.xy)+0.5;
+    float d=shoreDistance(at);
+    if(d<=0.0) return color;
+    vec2 v=flowSteadyWorld();
+    float speed=length(v);
+    vec2 slope=vec2(shoreDistance(at+vec2(1,0))-shoreDistance(at-vec2(1,0)),shoreDistance(at+vec2(0,1))-shoreDistance(at-vec2(0,1)));
+    if(speed<1e-3||dot(slope,slope)<1e-6) return shoreRipple(color,world,ripple,shape,liquid,away);
+    vec2 out_=normalize(slope),along=vec2(-out_.y,out_.x);   // away from the shore, and along it
+    float into=dot(v,-out_),down=dot(v,along);
+    float calm=max(1.0-smoothstep(0.15,0.6,speed),smoothstep(0.1,0.4,-into/speed));
+    color=mix(color,shoreRipple(color,world,ripple,shape,liquid,away),calm);
+    if(ripple.x<=0.0||calm>=0.95) return color;
+    float pixel=max(dot(world-c.eye.xyz,c.forward.xyz),4.0)/(100.0*c.projection.y);
+    float slant=max(abs(normalize(c.eye.xyz-world).z),0.2);
+    float tic=floor(c.fog.w*35.0);
+    float level=0.0;
+    for(int k=0;k<2;++k) {
+        float r=k==0?2.5:6.5,width=max(max(shape.x+r*0.06,1.0)*1.4,pixel/slant);
+        if(abs(d-r)>=width*0.5) continue;
+        float dash=fract((dot(at,along)-down*tic)/14.0);
+        if(dash<0.45) level=max(level,min(speed,1.0)*(1.0-calm)*0.75*(1.0-(r-1.5)/10.0));
+    }
+    if(into>0.1)
+        for(int k=0;k<2;++k) {
+            float r=k==0?2.0:5.0,width=max(max(shape.x+r*0.06,1.0)*1.4,pixel/slant);
+            if(abs(d-r)<width*0.5) level=max(level,min(into*1.5,1.0)*(k==0?0.85:0.5));
+        }
+    level=round(level*4.0)/4.0;
+    if(level<=0.0) return color;
+    float shown=1.0-smoothstep(1100.0,1536.0,away);
+    if(c.effects.z==0.0) shown*=c.fx.x;
+    float peak=max(max(liquid.r,liquid.g),max(liquid.b,0.01));
+    return color*(1.0+level*level*(0.88+0.12*liquid/peak)*shown);
+}
+#endif
 uvec4 shoreCell(vec2 xy) {
     ivec2 size=textureSize(shore,0);
     return uvec4(round(texelFetch(shore,clamp(ivec2(floor((xy-c.map.xy)*c.map.z)),ivec2(0),size-1),0)*255.0));

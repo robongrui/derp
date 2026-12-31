@@ -16,7 +16,7 @@ BakeMap bakeMap;
 void layoutBake() {
     bakeMap={};bakeMap.sectors.resize(numsectors);
     for(int i=0;i<numsectors;++i)
-        bakeMap.sectors[i]={units(sectors[i].floorheight),units(sectors[i].ceilingheight),sectors[i].ceilingpic==skyflatnum,{}};
+        bakeMap.sectors[i]={drawnHeight(i,false),drawnHeight(i,true),sectors[i].ceilingpic==skyflatnum,{}};   // fake flats as drawn
     for(int i=0;i<numlines;++i) {
         const line_t &line=lines[i];
         int front=line.frontsector?(int)(line.frontsector-sectors):-1,back=line.backsector?(int)(line.backsector-sectors):-1;

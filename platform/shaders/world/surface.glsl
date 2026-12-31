@@ -72,6 +72,18 @@ float paletteShininess(uint index) {
     if(index>=160u&&index<168u) return 16.0;  // Pale yellows.
     return 12.0;
 }
+// A metal texture (frameMean.a +32) where gloss comes from the ramps: one
+// plate with paint and rust on it, so its texels keep close in shine, as
+// materialGloss's metal: bare greys a little above the browns and tans of the
+// paint, not ten times them. With bounce from the textures' real reflectance
+// the paint lost its lift while the bare steel kept its lamp highlights, and
+// the paint read as dark holes in the plate.
+void paletteMetalGloss(uint index,out float gloss,out float shininess) {
+    gloss=paletteGloss(index);shininess=paletteShininess(index);
+    if(index>=80u&&index<112u) gloss=0.25;            // Greys: bare steel.
+    else if(index>=192u&&index<208u) gloss=0.22;      // Blues.
+    else if(gloss<0.15) {gloss=0.15;shininess=14.0;}  // Paint and rust.
+}
 // How bare a texel of a metal texture (frameMean.a +32, metalSurface in
 // scene3d/scene.cpp) is, for highlights in the metal's own colour: steel
 // greys and bright brass fully, paint, rust and coloured parts not at all.
@@ -98,13 +110,24 @@ float highlightAt(vec3 bumped,vec3 h,float shininess,vec3 brush,float brushed) {
     float streak=pow(nh,exponent)*sqrt((sharp+2.0)*(broad+2.0))/(shininess+2.0);
     return mix(spot,streak,brushed);
 }
+// The light a highlight is driven by: its brightest channel eased from 1.5
+// toward 2, the most the light maps held before they kept light up to 32
+// (light_bytes.glsl). A lamp beside a wall may light it past 2, most of all
+// in a coloured lamp's own channel, but a highlight that bright burnt out on
+// every glossy texel; the diffuse light keeps the headroom.
+vec3 highlightLight(vec3 light) {
+    float top=max(light.r,max(light.g,light.b));
+    if(top<=1.5) return light;
+    return light*(1.5+0.5*(1.0-exp(-(top-1.5)/0.5)))/top;
+}
 // Gloss and highlight sharpness from a texture's material (frameMean.a,
 // surfaceMaterial in scene3d/scene.cpp) and the texel's own colour, for
 // games whose palettes don't follow DOOM's ramps. Metal shines where it is
 // bare (grey) or brass (warm and bright), not where painted or rusted;
 // stone and wood stay nearly matte; sprites (2) are judged by colour
 // alone, much as DOOM's ramps judge them. 3 + game_surface: 3 stone,
-// 4 metal, 5 wood, 6 flesh, 7 soil, 8 liquid.
+// 4 metal, 5 wood, 6 flesh, 7 soil, 8 liquid; 10 glazed tile: the glaze
+// shines evenly over every colour, tight as polished ceramic.
 void materialGloss(uint material,uint index,out float gloss,out float shininess) {
     vec3 rgb=texelFetch(palette,ivec2(int(index),0),0).rgb;
     float top=max(rgb.r,max(rgb.g,rgb.b)),saturation=(top-min(rgb.r,min(rgb.g,rgb.b)))/max(top,1e-3);
@@ -116,11 +139,17 @@ void materialGloss(uint material,uint index,out float gloss,out float shininess)
         if(grey||cool) {gloss=0.25;shininess=28.0;}
         else if(green) {gloss=0.18;shininess=40.0;}
     } else if(material==4u) {
-        if(grey) {gloss=0.35;shininess=28.0;}
-        else if(brass) {gloss=0.30;shininess=32.0;}
-        else {gloss=0.10;shininess=14.0;}
+        // A metal texture is one plate with paint and rust on it, so its
+        // texels keep close in shine: bare steel and brass a little above the
+        // paint, not three times it. With bounce from the textures' real
+        // reflectance the matte texels lost their lift while bare ones kept
+        // their lamp highlights, and the paint read as dark holes in the plate.
+        if(grey) {gloss=0.25;shininess=28.0;}
+        else if(brass) {gloss=0.22;shininess=32.0;}
+        else {gloss=0.15;shininess=14.0;}
     } else if(material==3u) {gloss=0.06;shininess=14.0;}
     else if(material==5u) {gloss=0.04;shininess=10.0;}
     else if(material==6u) {gloss=0.12;shininess=20.0;}
     else if(material==8u) {gloss=0.20;shininess=40.0;}
+    else if(material==10u) {gloss=0.35;shininess=56.0;}
 }

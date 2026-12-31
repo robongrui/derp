@@ -166,6 +166,12 @@ int I_PlatformAction(int role)
         if (!accel || !I_Render3DIsAccelerated() || gamestate != GS_LEVEL || menuactive || paused) return 0;
         I_Render3DSunAim(role == GAME_ACTION_SUN_BACK);
         return 1;
+    /* Not while chat or a prompt takes the letters. */
+    case GAME_ACTION_KEEP_CLIMATE:
+    case GAME_ACTION_CLIMATE_BACK:
+        if (!accel || !I_Render3DIsAccelerated() || gamestate != GS_LEVEL || menuactive || paused || Game_TakesText()) return 0;
+        I_Render3DKeepClimate(role == GAME_ACTION_CLIMATE_BACK);
+        return 1;
     case GAME_ACTION_STATS:
         if (!accel || !I_Render3DIsAccelerated()) return 0;
         I_Render3DCycleStats();

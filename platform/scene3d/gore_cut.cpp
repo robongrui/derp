@@ -32,7 +32,7 @@ bool cutMask(const mobj_t &thing,const Image &image,bool flipped,float rx,float 
     // stock monsters, gore_cuts_stock.h; neither the pieces the cut leaves nor their colours told the
     // zombieman's hand from his boots).
     std::vector<byte> drop;
-    if(doom_stock_cut_drops(w,h,image.pixels.data(),drop))
+    if(doom_stock_cut_drops(w,h,stockArtPixels(image),drop))
         for(size_t i=0;i<drop.size();++i)if(drop[i]&&image.pixels[i*2+1])mask[i]=1;
     // The cut's face, seen from a little above: the monster's own meat (gore_guts.cpp), the skin's edge
     // dark at either end of each row, and the two thigh bones where the legs part, pale in its top row.

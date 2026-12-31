@@ -90,13 +90,17 @@ void surfaceLight(SectorLit lit,bool mapped,vec3 normal,vec3 screenNormal,bool g
         uint index=uint(round(texelFetch(image,p,0).r*255.0));
         float ramp=0.0;
         if(material>=2u) materialGloss(material,index,gloss,ramp);
+        else if((uint(round(frameMean.a))&32u)!=0u&&!glassy&&!blood) paletteMetalGloss(index,gloss,ramp);
         else {gloss=paletteGloss(index);ramp=paletteShininess(index);}
         // FEATURE_VARIED_HIGHLIGHTS: each ramp's sharpness is
         // halved where the artwork is grainy and doubled where it runs
         // smooth, per texel. The highlight keeps its energy, so broad
         // ones dim and tight ones brighten against the dark around them;
         // grainy artwork also loses up to a quarter of its gloss.
-        if((bakeFlags&FEATURE_VARIED_HIGHLIGHTS)!=0u) {
+        // A glaze (material 10) is smooth however busy the picture under it:
+        // always its own tight highlight, at full energy.
+        if(material==10u) {shininess=ramp;gloss*=(shininess+2.0)/26.0;}
+        else if((bakeFlags&FEATURE_VARIED_HIGHLIGHTS)!=0u) {
             shininess=ramp*exp2(1.0-2.0*busy);
             gloss*=(shininess+2.0)/26.0*(1.0-0.25*busy);
         }
@@ -201,18 +205,20 @@ void surfaceLight(SectorLit lit,bool mapped,vec3 normal,vec3 screenNormal,bool g
                 shaded*=mix(1.0,bumpFacing/flatFacing,staticShare);
             }
             float grazing=saturate(dot(normal,toLight)*4.0);
+            // Highlights and the sheen take the lamp light eased under 2 (highlightLight).
+            vec3 shineLight=highlightLight(staticLight);
             if(gloss>0.0) {
                 float highlight=highlightAt(bumped,normalize(toLight+view),shininess,brush,brushed);
-                specular+=staticLight*glossHue*staticShare*(1.0-sheenShare)*highlight*gloss*grazing;
+                specular+=shineLight*glossHue*staticShare*(1.0-sheenShare)*highlight*gloss*grazing;
                 if(sheenShare>0.0) {
                     float horizon=pow(1.0-saturate(dot(reflect(-view,bumped),normal)),6.0);
-                    specular+=staticLight*glossHue*sheenShare*horizon*gloss*1.5;
+                    specular+=shineLight*glossHue*sheenShare*horizon*gloss*1.5;
                 }
             }
             if(wet) {
                 float highlight=pow(saturate(dot(bumped,normalize(toLight+view))),BLOOD_DECAL_SHARP);
                 highlight=highlight>0.6?1.0:highlight>0.3?0.5:0.0;
-                specular+=bloodCoat(staticLight,color.rgb)*staticShare*highlight*wetCoat*0.6*grazing;
+                specular+=bloodCoat(shineLight,color.rgb)*staticShare*highlight*wetCoat*0.6*grazing;
             }
             staticLight=shaded;
         }
@@ -317,10 +323,14 @@ void surfaceLight(SectorLit lit,bool mapped,vec3 normal,vec3 screenNormal,bool g
             pulse+=added;addedLight+=max(added,vec3(0));
             if(rollsOff(i)) rolledLight+=max(added,vec3(0));
         }
+        // A static lamp's copy shines with its light eased under 2, as the bake's
+        // highlights above (highlightLight); shots and other moving lights as they are.
         if(gloss>0.0) {
             vec3 toLight=highlightFrom(i,view,bumped);
             float highlight=highlightAt(bumped,normalize(toLight+view),shininess,brush,brushed);
-            specular+=lights[i].color.rgb*glossHue*amount*highlight*gloss*saturate(dot(normal,toLight)*4.0);
+            vec3 shine=lights[i].color.rgb*amount;
+            if(bakedShare>0.0) shine=highlightLight(shine);
+            specular+=shine*glossHue*highlight*gloss*saturate(dot(normal,toLight)*4.0);
         }
         if(wet) {
             vec3 toLight=highlightFrom(i,view,bumped);

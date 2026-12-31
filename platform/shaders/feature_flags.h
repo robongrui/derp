@@ -13,10 +13,9 @@
 #define FEATURE_LIGHT_FLOW         32u    // light flows between neighboring sectors
 #define FEATURE_BAKED_OCCLUSION    64u    // baked ambient occlusion
 #define FEATURE_GLOSSY_SCREENS     128u   // curved CRT glass on computer screens
-#define FEATURE_CAUSTICS_COMPUTED  256u   // caustics: computed layers, blended by depth
-#define FEATURE_CAUSTICS_GROW      512u   // caustics: shapes grow with depth
+// 256u, 512u: free (caustics' computed layers and growing shapes, gone with the drifting pattern)
 #define FEATURE_CAUSTICS_ANGLE     1024u  // caustics: stronger the flatter the light strikes
-#define FEATURE_CAUSTICS_SWAY      2048u  // caustics: the pattern sways
+// 2048u: free (caustics' sway)
 #define FEATURE_CAUSTICS_SPRITES   4096u  // caustics: things near liquids catch them too
 #define FEATURE_CAUSTICS_SHOTS     8192u  // caustics: muzzle flashes and shots cast them
 #define FEATURE_DAMP_SHORES        16384u // damp walls and banks above liquids

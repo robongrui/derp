@@ -93,9 +93,12 @@ float bankTop(int s) {
     return floor+hugs;
 }
 float bankShare(int s) {return dry()?dryIceShare(s):std::max(share[s],0.0f);}
+// The fog weather lays no bank any more (its steps per sector and sheets per floor read as
+// polygons): it is the plain thick fog (world.frag, sky.frag), in the colour fogBankUniforms
+// sends. Dry ice keeps its bank.
 bool ready() {
     if(dry())return dryIceReady();
-    return bankLevel==r_levelserial&&bankTic>=0&&share.size()==(size_t)numsectors&&pool.size()==(size_t)numsectors&&foggy();
+    return false;
 }
 }
 // The bank's colour (c.settleColor), fog's or dry ice's.
@@ -154,6 +157,11 @@ void fogBankEntries(std::vector<std::array<float,4>> &info) {
 void fogBankUniforms(Uniforms &camera) {
     for(float &v:camera.bank)v=0;
     for(float &v:camera.bankColor)v=0;
+    // The fog weather's one colour (weather_fog.glsl): the bank's pale grey as daylight shows it,
+    // darkened only as the sky is drawn darker (the episode's mood, the hour: camera.mood.x). In the
+    // open air's light level (the bank's sheets' colour) it came out darker than what it hid, and
+    // fog darker than the world reads as a dirty filter, not as fog.
+    if(foggy()) {std::array<float,3> color=bankAlbedo();for(int c=0;c<3;++c)camera.bankColor[c]=color[c]*camera.mood[0];return;}
     const sector_t *eye=fogBankCount()?weatherSectorAt(camera.eye[0],camera.eye[1]):nullptr;
     if(!eye)return;
     int s=int(eye-sectors);

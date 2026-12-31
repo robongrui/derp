@@ -91,6 +91,9 @@ void Game_LightSwings(game_swing_visit visit, void *data)
         { strobe_t *l = (strobe_t *)th; sector = l->sector; low = l->minlight; high = l->maxlight; }
         else if (th->function == (think_t)T_Glow)
         { glow_t *l = (glow_t *)th; sector = l->sector; low = l->minlight; high = l->maxlight; smooth = 1; }
+        /* A flicker darker than its neighbours (low = darkest neighbour + 16, above the
+           sector's own level) swings between the two all the same: still a swing. */
+        if (low > high) { int t = low; low = high; high = t; }
         if (sector && high > low) visit((int)(sector - sectors), low, high, smooth, data);
     }
 }
@@ -185,6 +188,9 @@ void Game_Look(float delta)
     player->centering = false;
 }
 
+/* Pale stone: the linear mean keeps it from lighting itself up. */
+int Game_BounceAsDrawn(void) { return 0; }
+
 int Game_Sprite(game_sprite_role role)
 {
     switch (role)
@@ -212,6 +218,9 @@ int Game_HasEffect(game_effect effect)
     case GAME_EFFECT_WIND: case GAME_EFFECT_NATURAL_FALLOFF: case GAME_EFFECT_FREE_AIM:
     case GAME_EFFECT_AUTHORED_EPISODES: case GAME_EFFECT_PHOBOS: case GAME_EFFECT_TUNED_MOVEMENT: case GAME_EFFECT_MONSTER_BLOOD:
     case GAME_EFFECT_RANDOM_PITCH: case GAME_EFFECT_SLIME_BARRELS: return 0;   /* (the pod is green all over) */
+    /* Heretic's monsters burst where they stand (bandages, fire, magic) rather than fall: a body on joints
+       would hide that art, and the gargoyle's tail and wings have no puppet. Their own frames, Varied at most. */
+    case GAME_EFFECT_RAGDOLLS: return 0;
     }
     return 1;
 }
@@ -222,6 +231,15 @@ int Game_TakesText(void) { return MenuActive || askforquit || chatmodeon; }
 /* Heretic's bar (with its gargoyles reaching up over the view) stays part of the one picture. */
 int Game_StatusBarTop(void) { return 0; }
 const char *Game_BorderFlat(void) { return "FLAT513"; }
+
+/* Raven's full-screen lowering (r_things.c: 0 for the staff, 5 for the wand, 15 for the rest). */
+extern int PSpriteSY[NUMWEAPONS];
+float Game_FullScreenWeaponDrop(void)
+{
+    int weapon = players[displayplayer].readyweapon;
+    if (viewheight != SCREENHEIGHT || weapon < 0 || weapon >= NUMWEAPONS) return 0;
+    return (float)PSpriteSY[weapon] / FRACUNIT;
+}
 
 /* Slow motion is free in Heretic: no meter, no shootslide. */
 int Game_SlowRules(void) { return 0; }
@@ -245,10 +263,41 @@ int Game_Torch(float *flame)
     return 1;
 }
 
+/* Heretic's currents (P_PlayerInSpecialSector): Scroll_East 20-24, North 25-29,
+   South 30-34, West 35-39, slow to fast, and Scroll_EastLavaDamage 4. Its own
+   renderer (R_DrawPlanes) moves only the east ones and the lava, a texel every
+   two tics doubling with each step of speed; here every current flows the way it
+   pushes, its water turned so the wave crests (FLTFLWW, drawn for the east) lie
+   across it. The east ones and the lava keep those speeds. The others never moved
+   on screen, so their speeds were picked for the push alone and ran fast once
+   drawn (the user): they flow a step slower, at half. */
+int Game_FlatScroll(int sector, int tic, int *turns, int *moved)
+{
+    static const int quarter[4] = { 0, 1, 3, 2 };   /* east, north, south, west */
+    int special, shift;
+    unsigned step;
+    *turns = *moved = 0;
+    if (sector < 0 || sector >= numsectors) return 0;
+    special = sectors[sector].special;
+    if (special == 4) { *turns = 0; shift = 3; }
+    else if (special >= 20 && special <= 39) { *turns = quarter[(special - 20) / 5]; shift = (special - 20) % 5; }
+    else return 0;
+    step = (unsigned)tic >> 1 << shift;
+    if (*turns) step >>= 1;
+    *moved = (int)(step & 63);   /* flats repeat every 64 texels */
+    return 1;
+}
+
 /* The sun stands where the sky paints it (most of Heretic's skies glow low
    on the horizon), sunlit stone stands out from the shade, the light takes
    the sky's colour (grey, hell red, night blue), and distance fades into it. */
-void Game_Sun(game_sun *sun) { *sun = (game_sun){ 1, 0.4f, 0.3f, 0.6f, 1 }; }
+void Game_Sun(game_sun *sun)
+{
+    *sun = (game_sun){ 1, 0.4f, 0.3f, 0.6f, 1 };
+    /* Under the sea (Game_UnderSea) the light comes down through the water:
+       softer, all in the water's colour, and no haze inside: the dome holds air. */
+    if (Game_UnderSea()) *sun = (game_sun){ 1, 0.25f, 0.2f, 1.0f, 0 };
+}
 
 void Game_SetPhobos(int on) { (void)on; }
 void Game_SetAuthored(int on) { (void)on; }
@@ -261,6 +310,13 @@ unsigned Game_ClimateSeed(void) { return climateseed; }
 int Game_NukageRain(void) { return 0; }
 void Game_SetPhobosRules(int player, int enemies, int air, int recoil) { (void)player; (void)enemies; (void)air; (void)recoil; }
 int Game_Phobos(void) { return 0; }
+/* The Dome of D'Sparil: "a crystal dome overhead where the sky should be"
+   (E2TEXT), on the sea floor of E2END. By the episode, not the sky: the DOS
+   WAD gives E5's swamp the same SKY3. */
+int Game_UnderSea(void) { return gameepisode == 3; }
+/* Faint shafts over open ground, by episode: under the sea the light through the water
+   (E3); the others none until judged in game. */
+float Game_OpenGroundRays(void) { return gameepisode == 3 ? 0.2f : 0.0f; }
 float Game_PhobosGravity(void) { return 1.49e-4f; }
 void Game_WorldShift(float *dx, float *dy, float *dz) { *dx = *dy = *dz = 0; }
 int Game_Carried(const struct mobj_s *thing) { (void)thing; return 0; }
@@ -356,6 +412,22 @@ int Game_SectorWind(int special, float *east, float *north)
     return 1;
 }
 
+/* Trigger and switch, 8- and 16-unit steps (p_spec.c, p_switch.c). */
+int Game_StairSpecial(int special)
+{
+    return special == 7 || special == 8 || special == 106 || special == 107;
+}
+
+/* Teleports (39, 97) and light changes leave the heights alone. */
+int Game_SpecialMoves(int special)
+{
+    switch (special)
+    {
+    case 12: case 13: case 17: case 35: case 39: case 79: case 80: case 81: case 97: case 104: return 0;
+    }
+    return special != 0;
+}
+
 /* The chandeliers' candles, the serpent torches' flames and the glowing
    orbs over the key statues; wall torches and braziers are fullbright. */
 int Game_DecorationLight(int sprite)
@@ -431,4 +503,10 @@ int Game_StartLift(int tag)
     line_t line = {0};
     line.tag = (short)tag;
     return tag ? EV_DoPlat(&line, perpetualRaise, 0) : 0;
+}
+int Game_StartCrusher(int tag)
+{
+    line_t line = {0};
+    line.tag = (short)tag;
+    return tag ? EV_DoCeiling(&line, fastCrushAndRaise) : 0;
 }

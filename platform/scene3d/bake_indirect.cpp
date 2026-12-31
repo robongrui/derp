@@ -3,6 +3,7 @@
 #include "internal.h"
 #include "open_doors.h"
 #include "gpu_trace.h"
+#include "bounce_inputs.h"
 
 namespace doom3d {
 int bakeThingsKey=-1,ambientKey=-1,flowKey=-1;
@@ -21,18 +22,20 @@ void syncBakeThings() {
     if(key==bakeThingsKey)return;
     bool rebake=bakeThingsKey>=0;
     bakeThingsKey=key;
-    bakeMap.things.clear();
+    bakeMap.things.clear();forgetBakeThings();
     for(auto &sector:bakeMap.sectors)sector.things.clear();
     if(key)for(int i=0;i<numsectors;++i)for(mobj_t *thing=sectors[i].thinglist;thing;thing=thing->snext) {
         if(thing->player||(thing->flags&(MF_COUNTKILL|MF_SPECIAL|MF_MISSILE|MF_NOBLOCKMAP|MF_SHOOTABLE|MF_CORPSE)))continue;
-        if(!(thing->flags&(MF_SOLID|MF_SPAWNCEILING))||(thing->frame&FF_FULLBRIGHT))continue;
-        if(thing->sprite<0||thing->sprite>=numsprites||(thing->frame&FF_FRAMEMASK)>=sprites[thing->sprite].numframes)continue;
-        Image &image=lumpImage(firstspritelump+sprites[thing->sprite].spriteframes[thing->frame&FF_FRAMEMASK].lump[0],false);
+        const int frame=thing->sprite>=0&&thing->sprite<numsprites?bakeFrame(*thing):0;   // the same at any tic
+        if(!(thing->flags&(MF_SOLID|MF_SPAWNCEILING))||(frame&FF_FULLBRIGHT))continue;
+        if(thing->sprite<0||thing->sprite>=numsprites||(frame&FF_FRAMEMASK)>=sprites[thing->sprite].numframes)continue;
+        Image &image=lumpImage(firstspritelump+sprites[thing->sprite].spriteframes[frame&FF_FRAMEMASK].lump[0],false);
         float x=units(thing->x),y=units(thing->y),half=image.width*0.5f;
         int index=(int)bakeMap.things.size();
-        const auto &albedo=averageColor(image);
+        const auto &albedo=averageColor(image),&linear=linearAverageColor(image);
         bakeMap.things.push_back({x,y,units(thing->z)+image.top,-(float)image.left,image.width,image.height,image.pixels.data(),
-                                  {albedo[0],albedo[1],albedo[2]},i});
+                                  {albedo[0],albedo[1],albedo[2]},i,{linear[0],linear[1],linear[2]}});
+        noteBakeThing(thing);   // which mobj it is, to light it past itself (decoration_light.cpp)
         // Also list it in neighbors its sprite reaches across a line.
         std::vector<int> reach={i};
         for(int j=0;j<sectors[i].linecount;++j) {

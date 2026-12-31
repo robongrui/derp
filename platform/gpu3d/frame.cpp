@@ -56,6 +56,8 @@ static void present(SDL_GPUCommandBuffer *command,SDL_GPUTexture *target,const F
     }
     // Slow motion's colour pop (slow_motion.c), as far in as the clock is; screenshots get it too.
     stretch[28]=(float)SlowMotion_Share();
+    // CRT scanlines (crt_scanlines.glsl): the lines down the HUD's height, VGA 400 or TV 200.
+    stretch[29]=settings.retro==1?400.0f:settings.retro==2?200.0f:0.0f;
     std::copy(bar.uniform,bar.uniform+16,stretch+32);   // the status bar apart and the hourglass (scene3d.h's StatusBarDraw)
 #ifdef DOOM_DEVTOOLS
     if(overlayTexture) {std::copy(overlayRect,overlayRect+4,stretch+20);overlay=gpu(overlayTexture);}
@@ -77,40 +79,62 @@ static void present(SDL_GPUCommandBuffer *command,SDL_GPUTexture *target,const F
 // The picture's own light, for the eye's adaptation: the 3D view shrunk to a thumbnail, read
 // back when the GPU has drawn it (a frame or two later; nothing waits for it), and the
 // geometric mean of its luminance taken. Measured off the picture, as a camera meters, so it
-// counts what is seen: dark textures, the sky through a window, the weapon. One reading is
-// in flight at a time.
+// counts what is seen: dark textures, the weapon, the yard through a window. Not the sky: the
+// eye follows the light the world is in, and metered with it, looking up at the sky closed the
+// eye and darkened the yard, and looking down at the ground opened it and burned the sky out.
+// Which texels are sky the bloom's emission pass knows (drawBloom: its alpha 1 where the world
+// is drawn, 0 on the sky and where nothing is), so the thumbnail carries the world's share of
+// each texel and its colour times that share (meterQueue), and the sky drops out of the mean.
+// One reading is in flight at a time.
 constexpr int meterWidth=32,meterHeight=18;
 static SDL_GPUTexture *meterTexture=nullptr;
 static SDL_GPUTransferBuffer *meterBuffer=nullptr;
 static SDL_GPUFence *meterFence=nullptr;
-static float meterLight=-1,meterBright=-1;
+static float meterLight=-1,meterBright=-1,meterWorld=1;
 static std::vector<SDL_GPUTexture*> meterSteps;   // the halving steps down to the thumbnail (meterQueue)
 static int meterStepsW=0,meterStepsH=0;
+static bool emissionDrawn=false;   // this frame's emission pass is there to tell the world from the sky (drawBloom)
+static float halfFloat(uint16_t h) {
+    int exponent=(h>>10)&31,mantissa=h&1023;
+    float v=exponent==0?std::ldexp((float)mantissa,-24):exponent==31?INFINITY:std::ldexp((float)(mantissa|1024),exponent-25);
+    return h&0x8000?-v:v;
+}
 static void meterRead() {
     if(!meterFence||!SDL_QueryGPUFence(device,meterFence))return;
     SDL_ReleaseGPUFence(device,meterFence);meterFence=nullptr;
-    const uint8_t *pixels=(const uint8_t*)SDL_MapGPUTransferBuffer(device,meterBuffer,false);
+    const uint16_t *pixels=(const uint16_t*)SDL_MapGPUTransferBuffer(device,meterBuffer,false);
     if(!pixels)return;
-    double sum=0;
-    // And its bright end: the brightest channel of each texel, the value nine tenths of them lie under.
-    int counts[256]={};
+    double sum=0,world=0;
+    // And its bright end: the brightest channel of each texel, the value nine tenths of the world lie under.
+    double counts[256]={};
     for(int i=0;i<meterWidth*meterHeight;++i) {
-        const uint8_t *p=pixels+4*i;   // BGRA
-        sum+=std::log((0.114*p[0]+0.587*p[1]+0.299*p[2])/255+0.02);
-        ++counts[std::max({p[0],p[1],p[2]})];
+        const uint16_t *p=pixels+4*i;   // RGBA in half floats: the colour times the alpha, the world's share of the texel
+        float w=halfFloat(p[3]);
+        if(!(w>0.004f))continue;
+        w=std::min(w,1.0f);
+        float r=std::clamp(halfFloat(p[0])/w,0.0f,1.0f),g=std::clamp(halfFloat(p[1])/w,0.0f,1.0f),b=std::clamp(halfFloat(p[2])/w,0.0f,1.0f);
+        sum+=w*std::log(0.299*r+0.587*g+0.114*b+0.02);
+        counts[std::lround(std::max({r,g,b})*255)]+=w;
+        world+=w;
     }
     SDL_UnmapGPUTransferBuffer(device,meterBuffer);
-    meterLight=(float)std::max(std::exp(sum/(meterWidth*meterHeight))-0.02,0.0);
-    int below=0,level=0;
-    while(level<255&&below+counts[level]<meterWidth*meterHeight*9/10)below+=counts[level++];
+    // The world's share of the view: the weights count the sky a quarter (blur.frag's meter), taken back out.
+    meterWorld=std::clamp((float)((world/(meterWidth*meterHeight)-0.25)/0.75),0.0f,1.0f);
+    if(world<=0)return;   // all sky: the last reading stands (and the eye holds: updateExposure)
+    meterLight=(float)std::max(std::exp(sum/world)-0.02,0.0);
+    double below=0;int level=0;
+    while(level<255&&below+counts[level]<world*0.9)below+=counts[level++];
     meterBright=level/255.0f;
 }
 // Queues a reading of the view just drawn; true when the frame's submit has to keep its fence (meterKeep).
 static bool meterQueue(SDL_GPUCommandBuffer *command) {
     if(meterFence||!colorTexture||width<=0||height<=0)return false;
-    if(!meterTexture)meterTexture=createTexture(SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM,meterWidth,meterHeight,SDL_GPU_TEXTUREUSAGE_COLOR_TARGET|SDL_GPU_TEXTUREUSAGE_SAMPLER);
+    // Half floats all the way down: the colour times the world's share keeps its precision where
+    // that share is small, and blur.frag's pipeline, which draws the first step, draws in them.
+    const auto format=SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+    if(!meterTexture)meterTexture=createTexture(format,meterWidth,meterHeight,SDL_GPU_TEXTUREUSAGE_COLOR_TARGET|SDL_GPU_TEXTUREUSAGE_SAMPLER);
     if(!meterBuffer) {
-        SDL_GPUTransferBufferCreateInfo info={SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD,(Uint32)(meterWidth*meterHeight*4),0};
+        SDL_GPUTransferBufferCreateInfo info={SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD,(Uint32)(meterWidth*meterHeight*8),0};
         meterBuffer=SDL_CreateGPUTransferBuffer(device,&info);
     }
     if(!meterTexture||!meterBuffer)return false;
@@ -124,12 +148,34 @@ static bool meterQueue(SDL_GPUCommandBuffer *command) {
         meterSteps.clear();meterStepsW=rw;meterStepsH=rh;
         for(int w=rw,h=rh;w>2*meterWidth||h>2*meterHeight;) {
             w=std::max(meterWidth,(w+1)/2);h=std::max(meterHeight,(h+1)/2);
-            SDL_GPUTexture *step=createTexture(sceneFormat,w,h,SDL_GPU_TEXTUREUSAGE_COLOR_TARGET|SDL_GPU_TEXTUREUSAGE_SAMPLER);
+            SDL_GPUTexture *step=createTexture(format,w,h,SDL_GPU_TEXTUREUSAGE_COLOR_TARGET|SDL_GPU_TEXTUREUSAGE_SAMPLER);
             if(!step)break;
             meterSteps.push_back(step);
         }
     }
-    SDL_GPUBlitRegion from={};from.texture=colorTexture;from.x=(Uint32)x0;from.y=(Uint32)y0;from.w=(Uint32)rw;from.h=(Uint32)rh;
+    // The first halving is drawn, not blitted (blur.frag's meter): the colour times the world's
+    // share of each texel, and the share in alpha. The blits after it average both, so the
+    // thumbnail holds the world's light alone, premultiplied, and how much of each texel it is.
+    // Without this frame's emission pass every texel counts, as before.
+    SDL_GPUTexture *first=meterSteps.empty()?meterTexture:meterSteps[0];
+    int fw=meterSteps.empty()?meterWidth:std::max(meterWidth,(rw+1)/2),fh=meterSteps.empty()?meterHeight:std::max(meterHeight,(rh+1)/2);
+    SDL_GPUColorTargetInfo drawn={};
+    drawn.texture=first;drawn.load_op=SDL_GPU_LOADOP_DONT_CARE;drawn.store_op=SDL_GPU_STOREOP_STORE;
+    SDL_GPURenderPass *pass=SDL_BeginGPURenderPass(command,&drawn,1,nullptr);
+    SDL_BindGPUGraphicsPipeline(pass,blurPipeline);
+    SDL_GPUTextureSamplerBinding images[]={{emissionTexture,linearClamp},{colorTexture,linearClamp}};
+    SDL_BindGPUFragmentSamplers(pass,0,images,2);
+    bool weighed=emissionDrawn;
+#ifdef DOOM_DEVTOOLS
+    // DERP_METERSKY=1: the sky metered with the world again, as before, to compare.
+    static const bool skyCounts=[] {const char *v=getenv("DERP_METERSKY");return v&&*v&&*v!='0';}();
+    if(skyCounts)weighed=false;
+#endif
+    float meter[4]={(float)rw/width,(float)rh/height,-1,weighed?1.0f:0.0f};
+    SDL_PushGPUFragmentUniformData(command,0,meter,sizeof(meter));
+    SDL_DrawGPUPrimitives(pass,3,1,0,0);
+    SDL_EndGPURenderPass(pass);
+    SDL_GPUBlitRegion from={};from.texture=first;from.w=(Uint32)fw;from.h=(Uint32)fh;
     auto shrink=[&](SDL_GPUTexture *to,int w,int h) {
         SDL_GPUBlitInfo blit={};
         blit.source=from;
@@ -138,11 +184,11 @@ static bool meterQueue(SDL_GPUCommandBuffer *command) {
         SDL_BlitGPUTexture(command,&blit);
         from={};from.texture=to;from.w=(Uint32)w;from.h=(Uint32)h;
     };
-    for(int i=0,w=rw,h=rh;i<(int)meterSteps.size();++i) {
+    for(int i=1,w=fw,h=fh;i<(int)meterSteps.size();++i) {
         w=std::max(meterWidth,(w+1)/2);h=std::max(meterHeight,(h+1)/2);
         shrink(meterSteps[i],w,h);
     }
-    shrink(meterTexture,meterWidth,meterHeight);
+    if(!meterSteps.empty())shrink(meterTexture,meterWidth,meterHeight);
     SDL_GPUCopyPass *copy=SDL_BeginGPUCopyPass(command);
     SDL_GPUTextureRegion source={};source.texture=meterTexture;source.w=meterWidth;source.h=meterHeight;source.d=1;
     SDL_GPUTextureTransferInfo target={meterBuffer,0,meterWidth,meterHeight};
@@ -242,7 +288,10 @@ static void drawMirror(SDL_GPUCommandBuffer *render,const FrameView &view,const 
     pushWorldUniforms(render,mirror);
     SDL_PushGPUVertexUniformData(render,1,plane,4*sizeof(float));
     mirrorPrepass(pass);
-    drawWorld(render,pass,reflectOpaquePipeline,reflectSkySurfacePipeline,reflectSkyPipeline,reflectWorldPipeline,nullptr,nullptr,nullptr,!extra);
+    // Sky depth on here only for the liquid mirror's cube (drawReflection); the rest, the plain sky.
+    bool cachedSky=mirror.skyLayers[3]>0;
+    drawWorld(render,pass,reflectOpaquePipeline,cachedSky?reflectSkyCachedSurfacePipeline:reflectSkySurfacePipeline,
+              cachedSky?reflectSkyCachedPipeline:reflectSkyPipeline,reflectWorldPipeline,nullptr,nullptr,nullptr,!extra);
     if(extra) {
         SDL_BindGPUGraphicsPipeline(pass,reflectWorldPipeline);bindWorld(pass,nullptr);
         for(const auto &batch:*extra) if(!batch.second.empty()) {bindSurface(render,pass,batch.first,3);drawVertices(pass,batch.second);}
@@ -258,7 +307,10 @@ static void drawReflection(SDL_GPUCommandBuffer *render,const FrameView &view,Un
     Uniforms mirror=camera;
     mirror.eye[2]=2*reflectionPlane-camera.eye[2];mirror.forward[2]=-camera.forward[2];mirror.up[2]=-camera.up[2];
     mirror.water[0]=reflectionPlane;mirror.water[3]=1;
-    mirror.skyLayers[3]=0;   // the plain sky: the mirrored eye under the surface would sink the ridges
+    // The live sky, looked up along the mirrored ray in a small cube painted
+    // from the real eye (sky_cache.cpp): drawn live from the mirrored eye under
+    // the surface it would sink the ridges. Without sky depth, the plain sky.
+    if(!drawMirrorSky(render,camera))mirror.skyLayers[3]=0;
     float plane[4]={0,0,1,reflectionPlane};
     drawMirror(render,view,mirror,plane,liquidMirror);
     camera.water[0]=view.worldX;camera.water[1]=view.worldY;camera.water[2]=1/view.worldW;camera.water[3]=1/view.worldH;
@@ -538,7 +590,11 @@ static void drawMistPass(SDL_GPUCommandBuffer *render,SDL_GPURenderPass *pass,co
     SDL_BindGPUFragmentSamplers(pass,0,mist,2);
     drawVertices(pass,mistVertices);
     if(!shaftVertices.empty()) {
-        SDL_BindGPUGraphicsPipeline(pass,shaftPipeline);SDL_BindGPUFragmentSamplers(pass,0,mist,2);
+        // With eye adaptation's newer tone (c.skySpace.w 10 and up) in an 8-bit scene the beams go on as a
+        // screen, not a plain add (mist.frag premultiplies them then): added over the toned picture they
+        // summed past white and a doorway full of sunbeams went one flat white. Float scenes add as before.
+        bool screen=camera.skySpace[3]>=9.5f&&camera.shadowSkip[2]==0;
+        SDL_BindGPUGraphicsPipeline(pass,screen?shaftScreenPipeline:shaftPipeline);SDL_BindGPUFragmentSamplers(pass,0,mist,2);
         drawVertices(pass,shaftVertices);
     }
 }
@@ -619,11 +675,14 @@ static void drawMainView(SDL_GPUCommandBuffer *&render,const FrameView &view,con
     pieceDone(render,I_RENDER3D_PIECE_OVERLAYS);
 }
 // Bloom: emissive texels drawn at half resolution, with what the picture burns out, then blurred.
-static void drawBloom(SDL_GPUCommandBuffer *render,const FrameView &view,const Uniforms &camera,const std::vector<SpriteDraw> &weapons) {
+// The emission pass also tells the eye's meter the world from the sky (meterQueue): its alpha is 1
+// where the world or the weapon is drawn, 0 on the sky and where nothing is. With the bloom off and
+// the eye adapting it is drawn for that alone (blur false), and nothing blurred.
+static void drawBloom(SDL_GPUCommandBuffer *render,const FrameView &view,const Uniforms &camera,const std::vector<SpriteDraw> &weapons,bool blur) {
     int bw=std::max(1,width/2),bh=std::max(1,height/2);
     float sx=(float)bw/width,sy=(float)bh/height;
     SDL_GPUColorTargetInfo glow={};
-    glow.texture=emissionTexture;glow.load_op=SDL_GPU_LOADOP_CLEAR;glow.store_op=SDL_GPU_STOREOP_STORE;glow.clear_color={0,0,0,1};
+    glow.texture=emissionTexture;glow.load_op=SDL_GPU_LOADOP_CLEAR;glow.store_op=SDL_GPU_STOREOP_STORE;glow.clear_color={0,0,0,0};
     SDL_GPUDepthStencilTargetInfo glowDepth={};
     glowDepth.texture=emissionDepth;glowDepth.clear_depth=1;glowDepth.load_op=SDL_GPU_LOADOP_CLEAR;
     glowDepth.store_op=SDL_GPU_STOREOP_DONT_CARE;glowDepth.stencil_load_op=SDL_GPU_LOADOP_DONT_CARE;glowDepth.stencil_store_op=SDL_GPU_STOREOP_DONT_CARE;
@@ -636,11 +695,14 @@ static void drawBloom(SDL_GPUCommandBuffer *render,const FrameView &view,const U
     SDL_BindGPUFragmentSamplers(glowPass,1,&palette,1);
     bindEmissionEdges(render,glowPass,camera);
     for(const auto &batch:batches) if(!batch.second.empty()) {bindSurface(render,glowPass,batch.first,0,false);drawVertices(glowPass,batch.second);}
-    // The sky hides glow behind it: a covered texel with no emission.
+    // The sky hides glow behind it: a covered texel with no emission, and with no world for the
+    // meter (a blend below 0: emission.frag).
     SDL_GPUTextureSamplerBinding solid={solidTexel,nearestClamp};
     SDL_BindGPUFragmentSamplers(glowPass,0,&solid,1);SDL_BindGPUFragmentSamplers(glowPass,2,&solid,1);
-    float noBlend[4]={};SDL_PushGPUFragmentUniformData(render,0,noBlend,sizeof(noBlend));
+    float skyBlend[4]={-1},noBlend[4]={};
+    SDL_PushGPUFragmentUniformData(render,0,skyBlend,sizeof(skyBlend));
     drawVertices(glowPass,skyVertices);
+    SDL_PushGPUFragmentUniformData(render,0,noBlend,sizeof(noBlend));
     // Glowing particles (embers) glow where the world leaves them seen.
     // (the weapon below is drawn with the emission pipeline again).
     // Their shader wants the camera in slot 0, where this pass keeps the emission shader's blend: left at that,
@@ -658,13 +720,15 @@ static void drawBloom(SDL_GPUCommandBuffer *render,const FrameView &view,const U
     // the HUD's frame, so the glow from lamps behind it would otherwise
     // show through it.
     if(!weapons.empty()) {
-        setView(glowPass,view.uiX*sx,view.uiY*sy,view.uiWidth*sx,view.uiHeight*sy,&area);
+        setView(glowPass,view.weaponX*sx,view.uiY*sy,view.weaponW*sx,view.uiHeight*sy,&area);
         for(const auto &draw:weapons) {
             SDL_GPUTextureSamplerBinding image[]={{gpu(draw.image->texture),nearestClamp},{paletteTexture,nearestClamp},{gpu(draw.image->texture),nearestClamp}};
             SDL_BindGPUFragmentSamplers(glowPass,0,image,3);drawVertices(glowPass,draw.vertices);
         }
     }
     SDL_EndGPURenderPass(glowPass);
+    emissionDrawn=true;
+    if(!blur)return;
     // The emission shrunk to the bloom's size (every texel of it counted: blur.frag's box), then blurred
     // there twice, across and down in one pass each, the taps a bloom texel apart (internal.h's bloomSize).
     // (It was across and down in passes of their own, four in all: on a Steam Deck each pass cost about
@@ -715,6 +779,7 @@ void releaseReflection() {
 using namespace gpu3d;
 float gpuFrameLight() {return meterLight;}
 float gpuFrameBright() {return meterBright;}
+float gpuFrameWorld() {return meterWorld;}
 // The render size for a drawable: a percentage of it, or (scale above 100) a
 // fixed height no taller than the drawable, the width keeping its shape.
 static void renderSize(int drawableWidth,int drawableHeight,int &w,int &h) {
@@ -834,7 +899,10 @@ void I_Render3DPresent(const unsigned *pixels,const unsigned *palette) {
     if(drawSkyCache(render,camera))pieceDone(render,I_RENDER3D_PIECE_SKY_CACHE);
     if(drawMist&&msaa) {drawMistDepth(render,view,camera);pieceDone(render,I_RENDER3D_PIECE_MIST_DEPTH);}
     drawMainView(render,view,camera,drawMist,msaa,weapons,cross);
-    if(camera.materials[1]>0&&!abSkips(1)) {drawBloom(render,view,camera,weapons);pieceDone(render,I_RENDER3D_PIECE_BLOOM);}
+    // The emission pass, for the bloom, or for the eye's meter alone (drawBloom).
+    emissionDrawn=false;
+    const bool bloom=camera.materials[1]>0&&!abSkips(1),adapting=settings.eyeAdaptation&&worldPending&&camera.effects[2]==0;
+    if(bloom||adapting) {drawBloom(render,view,camera,weapons,bloom);pieceDone(render,I_RENDER3D_PIECE_BLOOM);}
     if(pieced)piecesEnd(render,frameStart);
     else if(render!=command)submitProfiled(render,frameStart);
 #ifdef DOOM_DEVTOOLS
